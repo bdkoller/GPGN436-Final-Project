@@ -1,0 +1,448 @@
+"""UI-independent 1-D nonlinear shallow-water solver.
+
+Coordinates are metres, seconds, kilograms, and joules. The bed elevation b is
+positive upwards; still-water level is z = 0. Read README.md before interpreting
+results. No specialized simulation package is used.
+"""
+
+from dataclasses import dataclass
+from typing import Callable, Optional
+
+import numpy as np
+
+
+WAVELETS = ("Gaussian uplift", "Ricker wavelet", "N-wave", "Solitary-shaped pulse")
+DIRECTIONS = ("Both directions", "Toward shore (+x)", "Offshore (-x)")
+BOUNDARIES = ("Open", "Reflecting")
+PRESETS = {
+    "Continental shelf": (
+        (0, -1200), (8000, -1200), (17000, -1100), (26000, -1300),
+        (32000, -650), (40000, -180), (47000, -25), (50000, 0), (60000, 50),
+    ),
+    "Plane beach": ((0, -600), (18000, -600), (50000, 0), (60000, 187.5)),
+    "Submerged ridge": (
+        (0, -1000), (15000, -1000), (23000, -180), (28000, -180),
+        (35000, -900), (42000, -200), (50000, 0), (60000, 80),
+    ),
+    "Submarine canyon": (
+        (0, -900), (18000, -900), (27000, -450), (33000, -1600),
+        (39000, -500), (46000, -60), (50000, 0), (60000, 60),
+    ),
+    # Simplified Delfland regional profile, not a surveyed transect; see README.
+    "Netherlands - Delfland coast": (
+        (0, -35), (30000, -25), (42000, -20), (48000, -8),
+        (49500, -4), (50000, 0), (50150, 3), (50450, 12),
+        (51000, 0), (52500, -2), (56000, -4), (60000, -3),
+    ),
+}
+
+
+@dataclass(frozen=True)
+class Model:
+    length: float = 60000.0
+    dx: float = 75.0
+    dt: float = 0.5
+    duration: float = 1500.0
+    amplitude: float = 2.0
+    source_x: float = 16000.0
+    source_width: float = 4000.0
+    wavelet: str = "Ricker wavelet"
+    direction: str = "Both directions"
+    density: float = 1025.0
+    width: float = 1000.0
+    gravity: float = 9.81
+    manning: float = 0.0
+    left_boundary: str = "Open"
+    right_boundary: str = "Reflecting"
+    adaptive: bool = True
+    cfl: float = 0.45
+    dry_depth: float = 1e-6
+    front_depth: float = 0.01
+    gauge_offset: float = 300.0
+    max_frames: int = 241
+
+    def __post_init__(self):
+        positive = ("length", "dx", "dt", "duration", "source_width", "density",
+                    "width", "gravity", "dry_depth", "front_depth", "gauge_offset")
+        for name in positive:
+            value = getattr(self, name)
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive.")
+        if not np.isfinite(self.amplitude) or not np.isfinite(self.source_x):
+            raise ValueError("Source amplitude and position must be finite.")
+        if not 0 <= self.source_x <= self.length:
+            raise ValueError("Place the source inside the horizontal domain.")
+        if not np.isfinite(self.manning) or not 0 <= self.manning <= 0.2:
+            raise ValueError("Manning roughness must be between 0 and 0.2 s/m^(1/3).")
+        if not 0 < self.cfl <= 0.45:
+            raise ValueError("Use a CFL number between 0 and 0.45.")
+        if not 2 <= self.max_frames <= 501:
+            raise ValueError("Choose between 2 and 501 saved frames.")
+        if self.wavelet not in WAVELETS or self.direction not in DIRECTIONS:
+            raise ValueError("Unknown wavelet or propagation direction.")
+        if self.left_boundary not in BOUNDARIES or self.right_boundary not in BOUNDARIES:
+            raise ValueError("Unknown boundary condition.")
+        if self.front_depth < self.dry_depth:
+            raise ValueError("The shoreline reporting threshold must exceed the dry tolerance.")
+        if not 20 <= self.cells <= 6000:
+            raise ValueError("Choose a grid with 20 to 6000 cells; adjust domain length or dx.")
+
+    @property
+    def cells(self):
+        return int(np.ceil(self.length / self.dx))
+
+    @property
+    def actual_dx(self):
+        return self.length / self.cells
+
+
+@dataclass
+class Result:
+    model: Model
+    nodes: np.ndarray
+    x: np.ndarray
+    bed: np.ndarray
+    times: np.ndarray
+    depth: np.ndarray
+    discharge: np.ndarray
+    history: dict
+    summary: dict
+    shoreline: Optional[float]
+    gauge_index: Optional[int]
+    maximum_depth: np.ndarray
+    reference_depth: np.ndarray
+
+    @property
+    def surface(self):
+        return self.depth + self.bed[None, :]
+
+
+class SimulationCancelled(Exception):
+    """Raised only when the caller requests cancellation."""
+
+
+def preset_nodes(name="Continental shelf", length=60000.0):
+    nodes = np.asarray(PRESETS[name], dtype=float).copy()
+    nodes[:, 0] *= length / 60000.0
+    return nodes
+
+
+def normalize_nodes(nodes, length):
+    """Sort control points and require a single-valued bed spanning the domain."""
+    a = np.asarray(nodes, dtype=float)
+    if a.ndim != 2 or a.shape[1] != 2 or not 2 <= len(a) <= 64:
+        raise ValueError("The bed needs 2 to 64 (x, z) control points.")
+    if not np.all(np.isfinite(a)):
+        raise ValueError("All seafloor coordinates must be finite.")
+    a = a[np.argsort(a[:, 0])].copy()
+    tolerance = max(1e-6, length * 1e-9)
+    if np.any(np.diff(a[:, 0]) <= tolerance):
+        raise ValueError("Seafloor nodes must have distinct x coordinates.")
+    if abs(a[0, 0]) > tolerance or abs(a[-1, 0] - length) > tolerance:
+        raise ValueError("Keep endpoint nodes at x = 0 and x = domain length.")
+    if np.any(a[:, 0] < -tolerance) or np.any(a[:, 0] > length + tolerance):
+        raise ValueError("Keep every seafloor node inside the horizontal domain.")
+    if np.any(np.abs(a[:, 1]) > 12000):
+        raise ValueError("Use bed elevations between -12000 and 12000 m.")
+    a[0, 0], a[-1, 0] = 0.0, length
+    return a
+
+
+def wavelet_shape(r, shape):
+    """Spatial profiles of unit peak magnitude; r = (x - source_x)/width."""
+    r = np.asarray(r, dtype=float)
+    if shape == "Gaussian uplift":
+        return np.exp(-0.5 * r**2)
+    if shape == "Ricker wavelet":
+        return (1 - r**2) * np.exp(-0.5 * r**2)
+    if shape == "N-wave":
+        return r * np.exp(0.5 * (1 - r**2))
+    if shape == "Solitary-shaped pulse":
+        return 1 / np.cosh(np.clip(r, -350, 350))**2
+    raise ValueError("Unknown spatial wavelet.")
+
+
+def grid(model, nodes):
+    nodes = normalize_nodes(nodes, model.length)
+    x = (np.arange(model.cells) + 0.5) * model.actual_dx
+    # Module 07: piecewise first-degree interpolation, with no extrapolation.
+    bed = np.interp(x, nodes[:, 0], nodes[:, 1])
+    return x, bed
+
+
+def still_water_depth(nodes, x, bed, dry_depth=1e-6):
+    """Fill only the ocean connected to the left edge, up to its first shore.
+
+    Land behind that shore starts dry even if its elevation falls below zero.
+    Locate the barrier on the piecewise linear nodes, not just the cell centers.
+    """
+    h0 = np.maximum(-np.asarray(bed), 0.0)
+    if nodes[0, 1] >= -dry_depth:
+        return np.zeros_like(h0)
+    coast = shoreline_to_right(nodes, float(nodes[0, 0]))
+    if coast is not None:
+        h0 = np.where(np.asarray(x) < coast, h0, 0.0)
+    return h0
+
+
+def initial_state(model, nodes, x, bed):
+    h0 = still_water_depth(nodes, x, bed, model.dry_depth)
+    if np.interp(model.source_x, nodes[:, 0], nodes[:, 1]) >= -model.dry_depth:
+        raise ValueError("Place the source over initially wet seafloor (b < 0).")
+    source_i = int(np.argmin(abs(x - model.source_x)))
+    if h0[source_i] <= model.dry_depth:
+        raise ValueError("The source cell is dry. Place the source in the connected offshore water; inland depressions start dry.")
+    if model.source_width < 3 * model.actual_dx:
+        raise ValueError("Resolve the source width with at least three cells; reduce dx or widen the source.")
+    left, right = source_i, source_i
+    while left > 0 and h0[left - 1] > model.dry_depth:
+        left -= 1
+    while right + 1 < len(x) and h0[right + 1] > model.dry_depth:
+        right += 1
+    eta = model.amplitude * wavelet_shape((x - model.source_x) / model.source_width, model.wavelet)
+    # A surface source acts only in the source's initially connected water body.
+    eta[:left], eta[right + 1:] = 0.0, 0.0
+    if np.any((h0[left:right + 1] + eta[left:right + 1]) < 0):
+        raise ValueError("The initial trough exceeds the local water depth. Reduce amplitude or move/widen the source.")
+    h = h0 + eta
+    sign = {DIRECTIONS[0]: 0, DIRECTIONS[1]: 1, DIRECTIONS[2]: -1}[model.direction]
+    # This directional initialization is the small-amplitude relation q = +/-c eta.
+    q = sign * np.sqrt(model.gravity * h0) * eta
+    q[h <= model.dry_depth] = 0.0
+    return h, q
+
+
+def shoreline_to_right(nodes, source_x):
+    """First negative-to-nonnegative bed crossing to the right of the source."""
+    for (xa, za), (xb, zb) in zip(nodes[:-1], nodes[1:]):
+        if xb > source_x and za < 0 <= zb:
+            return float(xa - za * (xb - xa) / (zb - za))
+    return None
+
+
+def energy_components(h, q, bed, density, gravity, width, dx, dry_depth=1e-6,
+                      reference_depth=None):
+    """Available energy relative to still water, integrated per horizontal cell.
+
+    On initially wet bed: PE = rho*g*(h-h0)^2/2.
+    On initially dry land: PE = rho*g*(h^2/2 + b*h), including inland b < 0.
+    Supply the fixed reference_depth to distinguish dry lowland from ocean.
+    Below sea level this potential-energy change can be negative as water falls.
+    """
+    h = np.asarray(h)
+    q = np.asarray(q)
+    h0 = np.maximum(-bed, 0.0) if reference_depth is None else np.asarray(reference_depth)
+    u = np.divide(q, h, out=np.zeros_like(q), where=h > dry_depth)
+    scale = density * width * dx
+    kinetic = scale * 0.5 * h * u**2
+    change = h - h0
+    potential = scale * gravity * (0.5 * change**2 + (bed + h0) * change)
+    return kinetic, potential
+
+
+def _interfaces(h, q, bed, model):
+    """Local Lax-Friedrichs flux + hydrostatic bed correction.
+
+    Everything here is an explicit array operation. This is the small extension
+    beyond the class CTCS wave equation needed for a moving wet/dry shoreline.
+    """
+    hg, qg, bg = (np.pad(a, 1, mode="edge") for a in (h, q, bed))
+    if model.left_boundary == "Reflecting":
+        qg[0] *= -1
+    if model.right_boundary == "Reflecting":
+        qg[-1] *= -1
+    u = np.divide(qg, hg, out=np.zeros_like(qg), where=hg > model.dry_depth)
+    high_bed = np.maximum(bg[:-1], bg[1:])
+    hl = np.maximum(0.0, hg[:-1] + bg[:-1] - high_bed)
+    hr = np.maximum(0.0, hg[1:] + bg[1:] - high_bed)
+    ul, ur = u[:-1], u[1:]
+    ql, qr = hl * ul, hr * ur
+    g = model.gravity
+    speed = np.maximum(abs(ul) + np.sqrt(g * hl), abs(ur) + np.sqrt(g * hr))
+    mass_flux = 0.5 * (ql + qr) - 0.5 * speed * (hr - hl)
+    momentum_flux = (0.5 * (ql * ul + 0.5 * g * hl**2 + qr * ur + 0.5 * g * hr**2)
+                     - 0.5 * speed * (qr - ql))
+    # The bed-source correction balances pressure exactly for still water.
+    flux_for_left = momentum_flux + 0.5 * g * (hg[:-1]**2 - hl**2)
+    flux_for_right = momentum_flux + 0.5 * g * (hg[1:]**2 - hr**2)
+    # Consistent numerical mechanical-energy flux for the boundary budget.
+    el = 0.5 * hl * ul**2 + 0.5 * g * hl**2 + g * high_bed * hl
+    er = 0.5 * hr * ur**2 + 0.5 * g * hr**2 + g * high_bed * hr
+    psi_l = ql * (0.5 * ul**2 + g * (hl + high_bed))
+    psi_r = qr * (0.5 * ur**2 + g * (hr + high_bed))
+    energy_flux = 0.5 * (psi_l + psi_r) - 0.5 * speed * (er - el)
+    return mass_flux, flux_for_left, flux_for_right, energy_flux
+
+
+def _front(h, bed, x, coast, front_depth, dx):
+    if coast is None:
+        return np.nan, np.nan, np.nan
+    land = np.flatnonzero(x >= coast)
+    if not len(land):
+        return 0.0, 0.0, coast
+    start = int(land[0])
+    end = start
+    # Flooded lowland remains part of this coast even where its bed is below zero.
+    while end < len(x) and h[end] >= front_depth:
+        end += 1
+    if end == start:
+        return 0.0, 0.0, coast
+    last = end - 1
+    runup = max(0.0, float(np.max(bed[start:end])))
+    front_x = min(float(x[-1] + dx / 2), float(x[last] + dx / 2))
+    return runup, max(0.0, front_x - coast), front_x
+
+
+def simulate(
+    model: Model,
+    nodes,
+    progress: Optional[Callable[[int, str], None]] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
+    initial: Optional[Callable] = None,
+):
+    """Run the same solver used by the app and verification notebook.
+
+    `initial(x, bed, model) -> (h, q)` permits analytical benchmark initial
+    conditions without substituting a different solver. UI state never enters
+    this module. `dt` is the requested maximum in adaptive mode.
+    """
+    nodes = normalize_nodes(nodes, model.length)
+    x, bed = grid(model, nodes)
+    dx, g = model.actual_dx, model.gravity
+    reference_depth = still_water_depth(nodes, x, bed, model.dry_depth)
+    if initial is None:
+        h, q = initial_state(model, nodes, x, bed)
+    else:
+        h, q = (np.asarray(a, dtype=float).copy() for a in initial(x.copy(), bed.copy(), model))
+        if h.shape != x.shape or q.shape != x.shape or not np.all(np.isfinite(h)) or not np.all(np.isfinite(q)) or np.any(h < 0):
+            raise ValueError("The initial condition must supply finite h >= 0 and q on the model grid.")
+        q[h <= model.dry_depth] = 0.0
+    coast = shoreline_to_right(nodes, model.source_x)
+    gauge_i = None
+    if coast is not None:
+        wet = np.flatnonzero((x < coast) & (bed < -model.dry_depth))
+        if len(wet):
+            gauge_i = int(wet[np.argmin(abs(x[wet] - (coast - model.gauge_offset)))])
+    times, depths, discharges = [], [], []
+    history = {name: [] for name in (
+        "time_s", "coastal_eta_m", "runup_m", "inundation_m", "front_x_m",
+        "kinetic_j", "potential_j", "remaining_j", "boundary_out_j",
+        "friction_loss_j", "residual_j", "volume_m3", "mass_balance_m3",
+    )}
+    maximum_depth = h.copy()
+    initial_k, initial_p = energy_components(h, q, bed, model.density, g, model.width, dx,
+        model.dry_depth, reference_depth=reference_depth)
+    initial_energy = float(np.sum(initial_k + initial_p))
+    initial_volume = float(model.width * dx * np.sum(h))
+    boundary_energy = friction_loss = boundary_volume = 0.0
+    peak_runup = peak_inundation = 0.0
+    crest, trough = -np.inf, np.inf
+    arrival = None
+    peak_runup_time = 0.0
+    peak_coast_time = None
+    dt_min, dt_max = np.inf, 0.0
+    t, step, last_percent = 0.0, 0, -1
+    frame_interval = model.duration / (model.max_frames - 1)
+    next_frame = 0.0
+
+    def save_diagnostics():
+        nonlocal peak_runup, peak_inundation, crest, trough, arrival, peak_runup_time, peak_coast_time
+        k, p = energy_components(h, q, bed, model.density, g, model.width, dx,
+            model.dry_depth, reference_depth=reference_depth)
+        kj, pj = float(k.sum()), float(p.sum())
+        runup, inundation, front_x = _front(h, bed, x, coast, model.front_depth, dx)
+        if coast is not None:
+            if runup > peak_runup:
+                peak_runup, peak_runup_time = runup, t
+            peak_inundation = max(peak_inundation, inundation)
+        eta = np.nan
+        if gauge_i is not None and h[gauge_i] > model.front_depth:
+            eta = float(h[gauge_i] + bed[gauge_i])
+            if eta > crest:
+                crest, peak_coast_time = eta, t
+            trough = min(trough, eta)
+            if arrival is None and abs(eta) >= max(0.01, abs(model.amplitude) * 0.01):
+                arrival = t
+        volume = float(model.width * dx * h.sum())
+        values = (
+            t, eta, runup, inundation, front_x, kj, pj, kj + pj,
+            boundary_energy, friction_loss, initial_energy - kj - pj - boundary_energy - friction_loss,
+            volume, volume - initial_volume + boundary_volume,
+        )
+        for name, value in zip(history, values):
+            history[name].append(value)
+
+    save_diagnostics()
+    while True:
+        if t + 1e-9 >= next_frame or t >= model.duration:
+            times.append(t)
+            depths.append(h.copy())
+            discharges.append(q.copy())
+            while next_frame <= t + 1e-9:
+                next_frame += frame_interval
+        if t >= model.duration:
+            break
+        if cancelled is not None and cancelled():
+            raise SimulationCancelled("Calculation cancelled.")
+        if step >= 200000 or step * model.cells >= 120_000_000:
+            raise ValueError("Calculation limit reached. Increase dx, increase the maximum dt, or shorten the duration.")
+        u = np.divide(q, h, out=np.zeros_like(q), where=h > model.dry_depth)
+        max_speed = float(np.max(abs(u) + np.sqrt(g * h)))
+        stable_dt = model.cfl * dx / max(max_speed, 1e-12)
+        if not model.adaptive and model.dt > stable_dt * (1 + 1e-10):
+            raise ValueError(f"Fixed dt exceeds the current CFL limit ({stable_dt:.6g} s). Reduce dt or enable CFL-limited stepping.")
+        dt = min(model.dt, stable_dt, model.duration - t)
+        if dt < 1e-10 or not np.isfinite(dt):
+            raise ValueError("The time step became too small. Reduce amplitude or smooth extreme bed changes.")
+        fm, fq_left, fq_right, fe = _interfaces(h, q, bed, model)
+        new_h = h - (dt / dx) * (fm[1:] - fm[:-1])
+        new_q = q - (dt / dx) * (fq_left[1:] - fq_right[:-1])
+        if np.min(new_h) < -1e-8:
+            raise ValueError("A negative water depth occurred. Refine the bed/grid or use a smaller time step.")
+        new_h = np.maximum(new_h, 0.0)  # floating-point roundoff only
+        new_q[new_h <= model.dry_depth] = 0.0
+        boundary_energy += dt * model.density * model.width * float(fe[-1] - fe[0])
+        boundary_volume += dt * model.width * float(fm[-1] - fm[0])
+        if model.manning > 0:
+            wet = new_h > model.dry_depth
+            old_q = new_q.copy()
+            coefficient = np.zeros_like(new_h)
+            coefficient[wet] = g * model.manning**2 * abs(new_q[wet]) / new_h[wet]**(7 / 3)
+            new_q /= 1 + dt * coefficient
+            # Actual discrete kinetic-energy reduction from the friction update.
+            friction_loss += float(np.sum(np.divide(
+                old_q**2 - new_q**2, 2 * new_h,
+                out=np.zeros_like(new_h), where=wet,
+            ))) * model.density * model.width * dx
+        if not np.all(np.isfinite(new_h)) or not np.all(np.isfinite(new_q)):
+            raise ValueError("The solution became nonfinite. Use a less extreme configuration.")
+        h, q = new_h, new_q
+        maximum_depth = np.maximum(maximum_depth, h)
+        t = min(model.duration, t + dt)
+        dt_min, dt_max = min(dt_min, dt), max(dt_max, dt)
+        step += 1
+        save_diagnostics()
+        percent = min(100, int(100 * t / model.duration))
+        if progress is not None and percent != last_percent:
+            progress(percent, "Advancing shallow-water equations")
+            last_percent = percent
+
+    history = {name: np.asarray(values) for name, values in history.items()}
+    summary = dict(
+        initial_energy_j=initial_energy, final_energy_j=float(history["remaining_j"][-1]),
+        boundary_out_j=boundary_energy, friction_loss_j=friction_loss,
+        residual_j=float(history["residual_j"][-1]), steps=step,
+        dt_min_s=dt_min, dt_max_s=dt_max, actual_dx_m=dx,
+        max_runup_m=peak_runup if coast is not None else None,
+        max_inundation_m=peak_inundation if coast is not None else None,
+        max_coastal_crest_m=float(crest) if np.isfinite(crest) else None,
+        coastal_trough_m=float(trough) if np.isfinite(trough) else None,
+        coastal_crest_time_s=peak_coast_time, arrival_time_s=arrival,
+        peak_runup_time_s=peak_runup_time if coast is not None else None,
+        initial_volume_m3=initial_volume,
+        mass_balance_m3=float(history["mass_balance_m3"][-1]),
+        final_maximum_speed_m_s=float(np.max(np.divide(abs(q), h, out=np.zeros_like(q), where=h > model.dry_depth))),
+    )
+    return Result(model, nodes, x, bed, np.asarray(times), np.asarray(depths),
+                  np.asarray(discharges), history, summary, coast, gauge_i, maximum_depth,
+                  reference_depth)

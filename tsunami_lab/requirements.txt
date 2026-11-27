@@ -1,0 +1,5 @@
+numpy>=1.26,<3
+panel>=1.5,<2
+bokeh>=3.5,<4
+matplotlib>=3.8,<4
+jupyterlab>=4,<5
