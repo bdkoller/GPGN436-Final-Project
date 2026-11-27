@@ -1,4 +1,4 @@
-"""UI-independent 1-D nonlinear shallow-water solver.
+"""UI-independent 1-D staged CTCS and nonlinear shallow-water solvers.
 
 Coordinates are metres, seconds, kilograms, and joules. The bed elevation b is
 positive upwards; still-water level is z = 0. Read README.md before interpreting
@@ -14,6 +14,10 @@ import numpy as np
 WAVELETS = ("Gaussian uplift", "Ricker wavelet", "N-wave", "Solitary-shaped pulse")
 DIRECTIONS = ("Both directions", "Toward shore (+x)", "Offshore (-x)")
 BOUNDARIES = ("Open", "Reflecting")
+SOLVERS = {
+    "CTCS propagation + nonlinear run-up": "hybrid",
+    "Nonlinear shallow-water": "nonlinear",
+}
 PRESETS = {
     "Continental shelf": (
         (0, -1200), (8000, -1200), (17000, -1100), (26000, -1300),
@@ -60,10 +64,14 @@ class Model:
     front_depth: float = 0.01
     gauge_offset: float = 300.0
     max_frames: int = 241
+    solver: str = "hybrid"
+    ctcs_duration: float = 120.0
+    linear_tolerance: float = 0.05
 
     def __post_init__(self):
         positive = ("length", "dx", "dt", "duration", "source_width", "density",
-                    "width", "gravity", "dry_depth", "front_depth", "gauge_offset")
+                    "width", "gravity", "dry_depth", "front_depth", "gauge_offset",
+                    "ctcs_duration", "linear_tolerance")
         for name in positive:
             value = getattr(self, name)
             if not np.isfinite(value) or value <= 0:
@@ -82,6 +90,10 @@ class Model:
             raise ValueError("Unknown wavelet or propagation direction.")
         if self.left_boundary not in BOUNDARIES or self.right_boundary not in BOUNDARIES:
             raise ValueError("Unknown boundary condition.")
+        if self.solver not in SOLVERS.values():
+            raise ValueError("Unknown computation method.")
+        if self.linear_tolerance > 0.1:
+            raise ValueError("Use a CTCS linearity threshold no larger than 0.1.")
         if self.front_depth < self.dry_depth:
             raise ValueError("The shoreline reporting threshold must exceed the dry tolerance.")
         if not 20 <= self.cells <= 6000:
@@ -111,6 +123,8 @@ class Result:
     gauge_index: Optional[int]
     maximum_depth: np.ndarray
     reference_depth: np.ndarray
+    handover_depth: Optional[np.ndarray] = None
+    handover_discharge: Optional[np.ndarray] = None
 
     @property
     def surface(self):
@@ -293,6 +307,123 @@ def _front(h, bed, x, coast, front_depth, dx):
     return runup, max(0.0, front_x - coast), front_x
 
 
+def ctcs_time_step(model, reference_depth):
+    """One constant CTCS step, shortened to fit the stage's time limit exactly."""
+    maximum_depth = float(np.max(reference_depth))
+    if maximum_depth <= model.dry_depth:
+        raise ValueError("CTCS needs an initially wet ocean.")
+    limit = model.cfl * model.actual_dx / np.sqrt(model.gravity * maximum_depth)
+    if not model.adaptive and model.dt > limit * (1 + 1e-10):
+        raise ValueError(f"Fixed CTCS dt exceeds the CFL limit ({limit:.6g} s).")
+    target = min(model.dt, limit) if model.adaptive else model.dt
+    stage_end = min(model.ctcs_duration, model.duration)
+    steps = int(np.ceil(stage_end / target))
+    dt = stage_end / steps
+    if dt < 1e-10 or not np.isfinite(dt):
+        raise ValueError("The CTCS time step is too small. Increase dt or the stage duration.")
+    return dt, steps, float(limit)
+
+
+def ctcs_handover_reason(model, h, q, reference_depth, has_shore=False,
+                         signal_threshold=None):
+    """Return why linear evolution should end, or None while it is admissible.
+
+    These conservative triggers are model-selection heuristics, not accuracy
+    bounds. The wave should enter nonlinear evolution before reaching dry land.
+    """
+    if model.manning > 0:
+        return "Manning friction requires nonlinear evolution from the start."
+    wet = reference_depth > model.dry_depth
+    count = int(np.count_nonzero(wet))
+    if count < 2 or not np.all(wet[:count]) or np.any(wet[count:]):
+        return "The initial state has no continuous offshore region for CTCS."
+    if np.any(h[~wet] > model.dry_depth) or np.any(q[~wet] != 0):
+        return "Water or flow on initially dry ground requires nonlinear evolution."
+    depth = reference_depth[wet]
+    eta = h[wet] - depth
+    speed = np.sqrt(model.gravity * depth)
+    ratio = max(float(np.max(abs(eta) / depth)),
+                float(np.max(abs(q[wet]) / (depth * speed))))
+    if np.any(h[wet] <= model.dry_depth) or ratio >= model.linear_tolerance:
+        return (f"Local displacement/depth or linear flow ratio reached the "
+                f"{100 * model.linear_tolerance:g}% handover threshold.")
+    if has_shore:
+        # Guard several wet cells before the fixed linear coastline can reflect
+        # an appreciable wave. The threshold is frozen from the initial signal.
+        signal = np.maximum(abs(eta), abs(q[wet]) / speed)
+        if signal_threshold is None:
+            signal_threshold = max(1e-9, 1e-4 * float(np.max(signal)))
+        if np.any(signal[-3:] >= signal_threshold):
+            return "The wave signal reached the coastal guard cells."
+    return None
+
+
+class _CTCSStage:
+    """Module 06 three-level wave stencil with variable-depth face coefficients.
+
+    eta_tt = g*d/dx(H*eta_x). Face discharge is staggered by half a time step;
+    the first step is a second-order Taylor start. Only the connected ocean is
+    advanced. Land stays dry until the whole state is handed to the nonlinear
+    update. A proposed step may be discarded without altering the accepted state.
+    """
+
+    def __init__(self, model, reference_depth, h, q):
+        self.model = model
+        self.reference = reference_depth
+        self.count = int(np.count_nonzero(reference_depth > model.dry_depth))
+        depth = reference_depth[:self.count]
+        self.eta = h[:self.count] - depth
+        self.previous = self.eta.copy()
+        self.dt, self.steps, _ = ctcs_time_step(model, reference_depth)
+        self.index = 0
+        self.face_depth = np.r_[depth[0], .5 * (depth[:-1] + depth[1:]), depth[-1]]
+        self.q_half = np.zeros(self.count + 1)
+        self.q_half[1:-1] = .5 * (q[:self.count - 1] + q[1:self.count])
+        self.speeds = np.sqrt(model.gravity * depth[[0, -1]])
+        self.left_open = model.left_boundary == "Open"
+        self.right_open = self.count == len(h) and model.right_boundary == "Open"
+        self.damping = np.zeros(self.count)
+        if self.left_open:
+            self.damping[0] = self.speeds[0] * self.dt / (2 * model.actual_dx)
+        if self.right_open:
+            self.damping[-1] = self.speeds[1] * self.dt / (2 * model.actual_dx)
+        signal = np.maximum(abs(self.eta), abs(q[:self.count]) / np.sqrt(model.gravity * depth))
+        self.signal_threshold = max(1e-9, 1e-4 * float(np.max(signal)))
+
+    def advance(self):
+        m, dt, dx = self.model, self.dt, self.model.actual_dx
+        gradient = m.gravity * self.face_depth[1:-1] * np.diff(self.eta) / dx
+        if self.index == 0:
+            self.q_half[1:-1] -= .5 * dt * gradient
+            eta_next = (self.eta - dt * np.diff(self.q_half) / dx
+                        - self.damping * self.eta) / (1 + self.damping)
+        else:
+            flux_gradient = np.zeros(self.count + 1)
+            flux_gradient[1:-1] = gradient
+            spatial_operator = np.diff(flux_gradient) / dx
+            # Literal centered-in-time, centered-in-space surface update.
+            eta_next = (2 * self.eta - (1 - self.damping) * self.previous
+                        + dt**2 * spatial_operator) / (1 + self.damping)
+            self.q_half[1:-1] -= dt * gradient
+        midpoint = .5 * (self.eta + eta_next)
+        self.q_half[0] = -self.speeds[0] * midpoint[0] if self.left_open else 0.
+        self.q_half[-1] = self.speeds[1] * midpoint[-1] if self.right_open else 0.
+        q_full = self.q_half.copy()
+        q_full[1:-1] -= .5 * dt * m.gravity * self.face_depth[1:-1] * np.diff(eta_next) / dx
+        q_full[0] = -self.speeds[0] * eta_next[0] if self.left_open else 0.
+        q_full[-1] = self.speeds[1] * eta_next[-1] if self.right_open else 0.
+        h = self.reference.copy()
+        h[:self.count] += eta_next
+        q = np.zeros_like(h)
+        q[:self.count] = .5 * (q_full[:-1] + q_full[1:])
+        volume_out = dt * m.width * (self.q_half[-1] - self.q_half[0])
+        energy_out = dt * m.density * m.width * m.gravity * (
+            midpoint[-1] * self.q_half[-1] - midpoint[0] * self.q_half[0])
+        self.previous, self.eta = self.eta, eta_next
+        self.index += 1
+        return h, q, float(volume_out), float(energy_out)
+
+
 def simulate(
     model: Model,
     nodes,
@@ -304,7 +435,8 @@ def simulate(
 
     `initial(x, bed, model) -> (h, q)` permits analytical benchmark initial
     conditions without substituting a different solver. UI state never enters
-    this module. `dt` is the requested maximum in adaptive mode.
+    this module. `dt` is the requested maximum in adaptive mode. Hybrid mode
+    evolves CTCS first, then passes h and q unchanged to the nonlinear update.
     """
     nodes = normalize_nodes(nodes, model.length)
     x, bed = grid(model, nodes)
@@ -327,7 +459,7 @@ def simulate(
     history = {name: [] for name in (
         "time_s", "coastal_eta_m", "runup_m", "inundation_m", "front_x_m",
         "kinetic_j", "potential_j", "remaining_j", "boundary_out_j",
-        "friction_loss_j", "residual_j", "volume_m3", "mass_balance_m3",
+        "friction_loss_j", "residual_j", "volume_m3", "mass_balance_m3", "solver_phase",
     )}
     maximum_depth = h.copy()
     initial_k, initial_p = energy_components(h, q, bed, model.density, g, model.width, dx,
@@ -344,6 +476,30 @@ def simulate(
     t, step, last_percent = 0.0, 0, -1
     frame_interval = model.duration / (model.max_frames - 1)
     next_frame = 0.0
+    ctcs = None
+    phase = 1  # CSV/history convention: 0 = CTCS, 1 = nonlinear.
+    ctcs_steps = nonlinear_steps = 0
+    ctcs_dt = None
+    handover_time = handover_reason = None
+    handover_h = handover_q = None
+    ocean_shore = shoreline_to_right(nodes, float(nodes[0, 0])) is not None
+
+    def handover(reason):
+        nonlocal ctcs, phase, handover_time, handover_reason, handover_h, handover_q
+        # No restart, resampling, surface-only initialization, or budget reset.
+        handover_time, handover_reason = t, reason
+        handover_h, handover_q = h.copy(), q.copy()
+        ctcs, phase = None, 1
+        if history["solver_phase"]:
+            history["solver_phase"][-1] = 1
+
+    if model.solver == "hybrid":
+        reason = ctcs_handover_reason(model, h, q, reference_depth, ocean_shore)
+        if reason is not None:
+            handover(reason)
+        else:
+            ctcs = _CTCSStage(model, reference_depth, h, q)
+            ctcs_dt, phase = ctcs.dt, 0
 
     def save_diagnostics():
         nonlocal peak_runup, peak_inundation, crest, trough, arrival, peak_runup_time, peak_coast_time
@@ -367,7 +523,7 @@ def simulate(
         values = (
             t, eta, runup, inundation, front_x, kj, pj, kj + pj,
             boundary_energy, friction_loss, initial_energy - kj - pj - boundary_energy - friction_loss,
-            volume, volume - initial_volume + boundary_volume,
+            volume, volume - initial_volume + boundary_volume, phase,
         )
         for name, value in zip(history, values):
             history[name].append(value)
@@ -386,45 +542,67 @@ def simulate(
             raise SimulationCancelled("Calculation cancelled.")
         if step >= 200000 or step * model.cells >= 120_000_000:
             raise ValueError("Calculation limit reached. Increase dx, increase the maximum dt, or shorten the duration.")
-        u = np.divide(q, h, out=np.zeros_like(q), where=h > model.dry_depth)
-        max_speed = float(np.max(abs(u) + np.sqrt(g * h)))
-        stable_dt = model.cfl * dx / max(max_speed, 1e-12)
-        if not model.adaptive and model.dt > stable_dt * (1 + 1e-10):
-            raise ValueError(f"Fixed dt exceeds the current CFL limit ({stable_dt:.6g} s). Reduce dt or enable CFL-limited stepping.")
-        dt = min(model.dt, stable_dt, model.duration - t)
-        if dt < 1e-10 or not np.isfinite(dt):
-            raise ValueError("The time step became too small. Reduce amplitude or smooth extreme bed changes.")
-        fm, fq_left, fq_right, fe = _interfaces(h, q, bed, model)
-        new_h = h - (dt / dx) * (fm[1:] - fm[:-1])
-        new_q = q - (dt / dx) * (fq_left[1:] - fq_right[:-1])
-        if np.min(new_h) < -1e-8:
-            raise ValueError("A negative water depth occurred. Refine the bed/grid or use a smaller time step.")
-        new_h = np.maximum(new_h, 0.0)  # floating-point roundoff only
-        new_q[new_h <= model.dry_depth] = 0.0
-        boundary_energy += dt * model.density * model.width * float(fe[-1] - fe[0])
-        boundary_volume += dt * model.width * float(fm[-1] - fm[0])
-        if model.manning > 0:
-            wet = new_h > model.dry_depth
-            old_q = new_q.copy()
-            coefficient = np.zeros_like(new_h)
-            coefficient[wet] = g * model.manning**2 * abs(new_q[wet]) / new_h[wet]**(7 / 3)
-            new_q /= 1 + dt * coefficient
-            # Actual discrete kinetic-energy reduction from the friction update.
-            friction_loss += float(np.sum(np.divide(
-                old_q**2 - new_q**2, 2 * new_h,
-                out=np.zeros_like(new_h), where=wet,
-            ))) * model.density * model.width * dx
+        if ctcs is not None and ctcs_steps >= ctcs.steps:
+            handover("The requested CTCS stage time limit was reached.")
+        if ctcs is not None:
+            dt = ctcs.dt
+            new_h, new_q, volume_out, energy_out = ctcs.advance()
+            if not np.all(np.isfinite(new_h)) or not np.all(np.isfinite(new_q)):
+                raise ValueError("CTCS produced a nonfinite trial state. Check the grid and time step.")
+            reason = ctcs_handover_reason(model, new_h, new_q, reference_depth,
+                ocean_shore, ctcs.signal_threshold)
+            if reason is not None:
+                # Discard this trial; the nonlinear step starts at the last
+                # accepted time, from the unmodified h and q below.
+                handover(reason)
+            else:
+                boundary_volume += volume_out
+                boundary_energy += energy_out
+                ctcs_steps += 1
+        if ctcs is None:
+            u = np.divide(q, h, out=np.zeros_like(q), where=h > model.dry_depth)
+            max_speed = float(np.max(abs(u) + np.sqrt(g * h)))
+            stable_dt = model.cfl * dx / max(max_speed, 1e-12)
+            if not model.adaptive and model.dt > stable_dt * (1 + 1e-10):
+                raise ValueError(f"Fixed dt exceeds the current CFL limit ({stable_dt:.6g} s). Reduce dt or enable CFL-limited stepping.")
+            dt = min(model.dt, stable_dt, model.duration - t)
+            if dt < 1e-10 or not np.isfinite(dt):
+                raise ValueError("The time step became too small. Reduce amplitude or smooth extreme bed changes.")
+            fm, fq_left, fq_right, fe = _interfaces(h, q, bed, model)
+            new_h = h - (dt / dx) * (fm[1:] - fm[:-1])
+            new_q = q - (dt / dx) * (fq_left[1:] - fq_right[:-1])
+            if np.min(new_h) < -1e-8:
+                raise ValueError("A negative water depth occurred. Refine the bed/grid or use a smaller time step.")
+            new_h = np.maximum(new_h, 0.0)  # floating-point roundoff only
+            new_q[new_h <= model.dry_depth] = 0.0
+            boundary_energy += dt * model.density * model.width * float(fe[-1] - fe[0])
+            boundary_volume += dt * model.width * float(fm[-1] - fm[0])
+            if model.manning > 0:
+                wet = new_h > model.dry_depth
+                old_q = new_q.copy()
+                coefficient = np.zeros_like(new_h)
+                coefficient[wet] = g * model.manning**2 * abs(new_q[wet]) / new_h[wet]**(7 / 3)
+                new_q /= 1 + dt * coefficient
+                # Actual discrete kinetic-energy reduction from the friction update.
+                friction_loss += float(np.sum(np.divide(
+                    old_q**2 - new_q**2, 2 * new_h,
+                    out=np.zeros_like(new_h), where=wet,
+                ))) * model.density * model.width * dx
+            nonlinear_steps += 1
         if not np.all(np.isfinite(new_h)) or not np.all(np.isfinite(new_q)):
             raise ValueError("The solution became nonfinite. Use a less extreme configuration.")
         h, q = new_h, new_q
         maximum_depth = np.maximum(maximum_depth, h)
-        t = min(model.duration, t + dt)
+        if ctcs is not None:
+            t = min(model.ctcs_duration, model.duration) if ctcs_steps == ctcs.steps else ctcs_steps * dt
+        else:
+            t = min(model.duration, t + dt)
         dt_min, dt_max = min(dt_min, dt), max(dt_max, dt)
         step += 1
         save_diagnostics()
         percent = min(100, int(100 * t / model.duration))
         if progress is not None and percent != last_percent:
-            progress(percent, "Advancing shallow-water equations")
+            progress(percent, "CTCS offshore propagation" if phase == 0 else "Nonlinear propagation and run-up")
             last_percent = percent
 
     history = {name: np.asarray(values) for name, values in history.items()}
@@ -442,7 +620,9 @@ def simulate(
         initial_volume_m3=initial_volume,
         mass_balance_m3=float(history["mass_balance_m3"][-1]),
         final_maximum_speed_m_s=float(np.max(np.divide(abs(q), h, out=np.zeros_like(q), where=h > model.dry_depth))),
+        ctcs_steps=ctcs_steps, nonlinear_steps=nonlinear_steps, ctcs_dt_s=ctcs_dt,
+        handover_time_s=handover_time, handover_reason=handover_reason,
     )
     return Result(model, nodes, x, bed, np.asarray(times), np.asarray(depths),
                   np.asarray(discharges), history, summary, coast, gauge_i, maximum_depth,
-                  reference_depth)
+                  reference_depth, handover_h, handover_q)

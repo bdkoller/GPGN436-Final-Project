@@ -8,8 +8,16 @@ of the larger scope of a full x-z fluid model.
 
 The implementation uses NumPy rather than an existing specialized tsunami
 simulator. The nonlinear flux and hydrostatic shoreline treatment are extensions
-of the explicit wave/CFL concepts in class, not copies of the course CTCS
-acoustic-wave solver. Relevant external references and the instructor's demo
+of the explicit wave/CFL concepts in class. The default computation now adapts
+the Module 06 CTCS wave stencil to linear, variable-depth shallow-water
+propagation, then transfers the complete depth and discharge state once to the
+nonlinear solver. The original nonlinear-only computation remains selectable.
+Codex drafted the CTCS Taylor start, staggered discharge reconstruction, handover
+triggers, interface controls, documentation, and additional notebook comparisons
+for CTCS accuracy, transfer/continuation, and coastal resolution. The hybrid's
+nonlinear stage is still an extension beyond the class wave stencil; the full
+calculation is not claimed to be second order or verified merely by using CTCS.
+Relevant external references and the instructor's demo
 are acknowledged in README.md.
 
 At the user's instruction, Codex did not execute the application, numerical

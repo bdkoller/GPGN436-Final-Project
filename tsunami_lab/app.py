@@ -21,8 +21,8 @@ from bokeh.plotting import figure
 from bokeh.transform import transform
 
 from simulation import (
-    BOUNDARIES, DIRECTIONS, PRESETS, WAVELETS, Model, SimulationCancelled,
-    energy_components, grid, initial_state, normalize_nodes, preset_nodes,
+    BOUNDARIES, DIRECTIONS, PRESETS, SOLVERS, WAVELETS, Model, SimulationCancelled,
+    ctcs_handover_reason, ctcs_time_step, energy_components, grid, initial_state, normalize_nodes, preset_nodes,
     shoreline_to_right, simulate, still_water_depth, wavelet_shape,
 )
 
@@ -120,6 +120,8 @@ class TsunamiLab:
     def _widgets(self):
         stretch = dict(sizing_mode="stretch_width")
         self.w = {
+            "solver": pn.widgets.Select(name="Computation method", options=SOLVERS, value="hybrid", **stretch),
+            "ctcs_duration": number_slider(name="CTCS stage limit (min)", value=2., start=.01, end=60., step=.01, **stretch),
             "length": number_slider(name="Domain length (km)", value=60., start=1., end=1000., step=1., **stretch),
             "amplitude": number_slider(name="Source peak amplitude (m)", value=2., start=-100., end=100., step=.25, **stretch),
             "source_x": number_slider(name="Source position x (km)", value=16., start=0., end=60., step=.1, **stretch),
@@ -155,6 +157,7 @@ class TsunamiLab:
         self.progress_text = pn.pane.Markdown("", visible=False, **stretch)
         self.status = pn.pane.Alert("", alert_type="info", **stretch)
         self.grid_details = pn.pane.Markdown("", **stretch)
+        self.solver_info = pn.pane.Markdown("", **stretch)
         self.timestamp = pn.pane.Markdown("Run a simulation to enable synchronized playback.", **stretch)
         self.metrics = pn.pane.HTML("", min_height=120, stylesheets=[LAB_CSS], **stretch)
         self.summary = pn.pane.Markdown("", **stretch)
@@ -277,12 +280,19 @@ class TsunamiLab:
         self.budget_plot.add_tools(HoverTool(tooltips=[("Term", "$name"), ("Time", "$x{0.00} min"), ("Energy", "$y{0,0.00} J")], mode="mouse"))
         self.budget_cursor = Span(location=0, dimension="height", line_color=GOLD, line_width=2)
         self.budget_plot.add_layout(self.budget_cursor)
+        self.handover_spans = []
+        for plot in (self.gauge_plot, self.budget_plot):
+            span = Span(location=0., dimension="height", line_color="#8c64a2",
+                        line_dash="dashed", line_width=2, visible=False)
+            plot.add_layout(span)
+            self.handover_spans.append(span)
 
     def _model(self):
         values = {key: widget.value for key, widget in self.w.items()}
         for key in ("length", "source_x", "source_width"):
             values[key] *= 1000
-        values["duration"] *= 60
+        for key in ("duration", "ctcs_duration"):
+            values[key] *= 60
         return Model(**values)
 
     def _set_nodes(self, nodes):
@@ -348,6 +358,8 @@ class TsunamiLab:
         self._history_ranges()
         self.envelope_data.data = dict(x=[], z=[])
         self.front_data.data = dict(x=[], z=[])
+        for span in self.handover_spans:
+            span.visible = False
         self._metrics()
 
     def _history_ranges(self):
@@ -409,6 +421,12 @@ class TsunamiLab:
     def _refresh_setup(self, reset_view=False):
         if self.busy or self.syncing:
             return
+        hybrid = self.w["solver"].value == "hybrid"
+        self.w["ctcs_duration"].disabled = not hybrid
+        self.solver_info.object = (
+            "CTCS first, then a single handover of the complete water level and flow to the nonlinear solver. "
+            "The stage limit is a maximum; coastal or linearity checks can switch earlier."
+            if hybrid else "The nonlinear shallow-water solver calculates propagation, run-up, and flooding throughout.")
         self._clear_result()
         self.progress.visible = self.progress_text.visible = False
         self.grid_details.object = ""
@@ -451,9 +469,21 @@ class TsunamiLab:
             speed = np.max(abs(np.divide(q, h, out=np.zeros_like(q), where=h > m.dry_depth)) + np.sqrt(m.gravity * h))
             dt_limit = m.cfl * m.actual_dx / max(float(speed), 1e-12)
             actual_dt = min(m.dt, dt_limit) if m.adaptive else m.dt
+            start_reason = None
+            timing = "Nonlinear CFL uses |u| + √(gh); the limit changes during the run."
+            if hybrid:
+                reference = still_water_depth(self.nodes, x, bed, m.dry_depth)
+                ocean_shore = shoreline_to_right(self.nodes, float(self.nodes[0, 0])) is not None
+                start_reason = ctcs_handover_reason(m, h, q, reference, ocean_shore)
+                if start_reason is None:
+                    actual_dt, _, dt_limit = ctcs_time_step(m, reference)
+                    timing = (f"CTCS uses constant Δt and √(gH), for at most **{min(m.ctcs_duration, m.duration) / 60:g} min**. "
+                        "After handover, nonlinear CFL uses |u| + √(gh).")
+                else:
+                    timing = f"**CTCS will be skipped:** {start_reason} The nonlinear solver starts at t = 0."
             self.grid_details.object = (f"**{m.cells:,} cells** · actual Δx **{m.actual_dx:.3g} m**\n\n"
                 f"Initial CFL limit **{dt_limit:.4g} s** · initial Δt **{actual_dt:.4g} s**\n\n"
-                "CFL uses |u| + √(gh); the limit changes during the run.")
+                f"{timing}")
             if not m.adaptive and m.dt > dt_limit:
                 raise ValueError(f"Fixed Δt exceeds the initial CFL limit of {dt_limit:.4g} s.")
             if coast is not None:
@@ -467,6 +497,8 @@ class TsunamiLab:
             message = "Ready. Edit the profile or source, then run the simulation."
             if coast is None:
                 message = "Ready for propagation. Add a beach crossing z = 0 to calculate right-hand shoreline run-up."
+            if hybrid and start_reason is not None:
+                message += f" CTCS is skipped for this setup: {start_reason}"
             self.status.object, self.status.alert_type = message, "info"
             self.run.disabled = False
             self.save_scenario.disabled = False
@@ -640,6 +672,7 @@ class TsunamiLab:
         self.busy = busy
         for widget in list(self.w.values()) + [self.mode, self.preset, self.load_preset, self.reset, self.save_scenario, self.open_scenario]:
             widget.disabled = busy
+        self.w["ctcs_duration"].disabled = busy or self.w["solver"].value != "hybrid"
         self.undo.disabled = busy or not self.undo_stack
         self.node_select.disabled = self.node_z.disabled = self.apply_node.disabled = busy
         self._fill_node_editor()
@@ -694,6 +727,10 @@ class TsunamiLab:
             self.budget_data.data = dict(time=hist["time_s"] / 60, remaining=hist["remaining_j"], escaped=hist["boundary_out_j"],
                 friction=hist["friction_loss_j"], residual=hist["residual_j"])
             self._history_ranges()
+            if r.summary["handover_time_s"] is not None:
+                for span in self.handover_spans:
+                    span.location = r.summary["handover_time_s"] / 60
+                    span.visible = True
             self.envelope_data.data = dict(x=r.x / 1000,
                 z=np.where(r.maximum_depth >= r.model.front_depth, r.maximum_depth + r.bed, np.nan))
             self._metrics()
@@ -705,6 +742,13 @@ class TsunamiLab:
             self.progress.value = 100
             self.progress_text.object = f"**Complete · {elapsed:.2f} s calculation time**"
             message = "Calculation complete. Use the player to animate the shoreline and energy together."
+            if r.model.solver == "hybrid":
+                if r.summary["ctcs_steps"] == 0:
+                    message += " CTCS was skipped; nonlinear evolution was used from the start."
+                elif r.summary["handover_time_s"] is not None:
+                    message += f" CTCS handed over at {r.summary['handover_time_s'] / 60:.3g} min."
+                else:
+                    message += " The interval ended during CTCS; the handover triggers were not reached."
             if r.shoreline is not None and r.summary["arrival_time_s"] is None:
                 message += " No threshold arrival was recorded at the coastal gauge; try a longer duration."
             self.status.object, self.status.alert_type = message, "success"
@@ -757,12 +801,17 @@ class TsunamiLab:
         self.timestamp.object = (f"**Elapsed {r.times[i] / 60:.2f} min** · frame {i + 1} / {len(r.times)} · "
             f"coastal surface {format_value(gauge_eta)} · "
             f"instantaneous run-up {format_value(r.history['runup_m'][j])}")
+        phase = "CTCS propagation (fixed wet cells)" if r.history["solver_phase"][j] == 0 else "Nonlinear propagation and run-up"
+        self.timestamp.object += f" · **{phase}**"
         self.energy_caption.object = (f"**{self.energy_view.value}** · total in domain **{np.sum(energy):,.3g} J** · "
             f"Δx = **{r.model.actual_dx:.3g} m**, cross-section width = **{r.model.width:,.0f} m**. "
             "The color scale stays fixed through playback. Each column represents depth-integrated energy, with no resolved vertical variation.")
         if np.any((r.reference_depth == 0) & (r.bed < 0)):
             self.energy_caption.object += (" Potential and total cell energies can be negative in flooded lowland "
                 "because water descending below sea level loses gravitational potential energy.")
+        if r.model.solver == "hybrid":
+            self.energy_caption.object += (" The same mechanical-energy diagnostic is used before and after handover; "
+                "the CTCS stage is a linear approximation, so its energy residual includes that approximation.")
 
     def _result_summary(self):
         r, s = self.result, self.result.summary
@@ -776,8 +825,19 @@ class TsunamiLab:
         residual = f"{s['residual_j']:,.3g} J"
         if initial > 1e-12:
             residual += f" ({100 * s['residual_j'] / initial:.2f}% of initial energy)"
+        method = "**Computation:** nonlinear shallow-water throughout."
+        if r.model.solver == "hybrid":
+            method = (f"**Computation:** CTCS propagation + nonlinear run-up · **{s['ctcs_steps']:,} CTCS steps** "
+                f"and **{s['nonlinear_steps']:,} nonlinear steps**. ")
+            if s["handover_time_s"] is None:
+                method += "The simulation ended during CTCS, before any handover trigger."
+            else:
+                method += (f"Handover at **{s['handover_time_s'] / 60:.4g} min**: {s['handover_reason']} "
+                    "Water depth and discharge were retained on the same grid. The purple dashed history line marks this time.")
+            if s["ctcs_dt_s"] is not None:
+                method += f" CTCS Δt was constant at **{s['ctcs_dt_s']:.4g} s**."
         self.summary.object = (
-            f"{gauge}\n\n**Numerics:** {s['steps']:,} explicit steps · Δx = {s['actual_dx_m']:.4g} m · "
+            f"{gauge}\n\n{method}\n\n**Numerics:** {s['steps']:,} explicit steps · Δx = {s['actual_dx_m']:.4g} m · "
             f"actual Δt range {s['dt_min_s']:.4g}–{s['dt_max_s']:.4g} s.\n\n"
             f"**Energy accounting at the final step:** net outward boundary transport **{s['boundary_out_j']:,.3g} J** · "
             f"Manning friction loss **{s['friction_loss_j']:,.3g} J** · unresolved/numerical residual **{residual}**. "
@@ -804,7 +864,10 @@ class TsunamiLab:
             payload = json.loads(event.new)
             if payload.get("schema_version") != 1:
                 raise ValueError("Unknown scenario schema version.")
-            model = Model(**payload["parameters"])
+            parameters = dict(payload["parameters"])
+            # Older saved scenarios describe the original nonlinear-only model.
+            parameters.setdefault("solver", "nonlinear")
+            model = Model(**parameters)
             nodes = normalize_nodes(payload["nodes"], model.length)
             # Check source placement before replacing the current editor setup.
             x, bed = grid(model, nodes)
@@ -817,10 +880,11 @@ class TsunamiLab:
             values = {key: getattr(model, key) for key in self.w}
             for key in ("length", "source_x", "source_width"):
                 values[key] /= 1000
-            values["duration"] /= 60
+            for key in ("duration", "ctcs_duration"):
+                values[key] /= 60
             for key, value in values.items():
                 widget = self.w[key]
-                if isinstance(widget, pn.widgets.FloatSlider):
+                if isinstance(widget, (pn.widgets.FloatSlider, pn.widgets.EditableFloatSlider)):
                     upper = values["length"] if key == "source_x" else widget.end
                     if not widget.start <= value <= upper:
                         raise ValueError(f"Scenario {key} is outside the interface range.")
@@ -886,6 +950,10 @@ class TsunamiLab:
 Long surface waves along one cross-section; depth-averaged horizontal flow,
 shoaling, reflection, and inundation of initially dry land.
 
+The default staged solver uses linear CTCS offshore, then hands the complete
+state to nonlinear shallow-water evolution. Handover is global and happens once;
+CTCS does not continue offshore after the switch. Nonlinear-only mode is also available.
+
 Only water connected to the left offshore edge is filled initially. Land behind
 the first shoreline starts dry, including dips below sea level, and can flood
 when waves overtop the coastal barrier.
@@ -903,7 +971,14 @@ and the CFL stability condition. In the small-amplitude limit,
 
 **Module 08:** rectangular integration of water volume and mechanical energy.
 
-To let the shoreline move, the model evolves **h** and **q = hu**.
+**Default computation:** the Module 06 three-level CTCS update evolves
+ηₜₜ = g ∂ₓ(H ∂ₓη), with fixed initial ocean depth H and a Taylor first step.
+It uses a constant CFL-limited Δt. At the stage time limit, the coastal guard,
+or a 5% local displacement/flow threshold, the full h and q state passes to
+nonlinear evolution without restarting the wave or resetting energy/volume budgets.
+Manning friction or an initially unsuitable linear state starts nonlinear evolution immediately.
+
+To let the shoreline move, the nonlinear stage evolves **h** and **q = hu**.
 An explicit local Lax-Friedrichs flux and hydrostatic bed
 correction extend the class ideas to wet/dry cells. These additions are
 explained in `README.md`; they are not the CTCS acoustic solver from class.
@@ -920,6 +995,7 @@ scales; the water surface uses its physical elevation without exaggeration.
 """)
         sidebar = [
             pn.pane.Markdown("## Experiment\nBuild a cross-section, choose a surface disturbance, and follow it to shore."),
+            w["solver"], w["ctcs_duration"], self.solver_info,
             pn.pane.Markdown("### Geometry"), self.mode,
             pn.pane.Markdown("Click to add/delete or place the source. In **Move nodes**, drag a dot. Endpoint x positions stay fixed."),
             self.preset, pn.Row(self.load_preset, self.undo), w["length"],
