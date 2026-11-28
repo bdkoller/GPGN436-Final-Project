@@ -14,8 +14,9 @@ import panel as pn
 from bokeh.events import Tap
 from bokeh.models import (
     BoxAnnotation, ColorBar, ColumnDataSource, HoverTool,
-    LinearColorMapper, NumeralTickFormatter, PointDrawTool, Range1d, Span,
+    LinearColorMapper, NumeralTickFormatter, PointDrawTool, Range1d, Span, Tooltip,
 )
+from bokeh.models.dom import HTML as BokehHTML
 from bokeh.palettes import Viridis256
 from bokeh.plotting import figure
 from bokeh.transform import transform
@@ -52,6 +53,123 @@ pn.config.throttled = True
 TEAL, NAVY, GOLD, BED = "#147d92", "#123e52", "#dc9b27", "#aa8970"
 GROUND = "#dfd5ca"
 MODES = ["Add nodes", "Move nodes", "Delete nodes", "Place source", "Pan / inspect"]
+
+
+AMPLITUDE_HELP = """
+<section aria-label="Amplitude scale references" style="
+    width: min(360px, calc(100vw - 64px)); max-height: 65vh; overflow-y: auto;
+    box-sizing: border-box; padding: 8px 12px; background: #ffffff; color: #1c3549;
+    font: 14px/1.45 'Segoe UI', sans-serif; white-space: normal; overflow-wrap: anywhere;">
+  <h3 style="margin: 0 0 8px; font-size: 16px;">Amplitude scale references</h3>
+  <p style="margin: 0 0 8px;">Amplitude sets the initial surface displacement
+    relative to still water. Coastal wave height and run-up are calculated separately.</p>
+  <p style="margin: 0 0 10px; font-size: 12px;">Click the info icon to keep this
+    card open while reading or following a reference.</p>
+  <dl style="margin: 0;">
+    <dt><strong>0.1 m &middot; Small synthetic disturbance</strong></dt>
+    <dd style="margin: 2px 0 10px;">Useful for linear-wave comparisons when the
+      amplitude is small relative to water depth.</dd>
+    <dt><strong>&asymp;1 m &middot; Earthquake-driven displacement</strong></dt>
+    <dd style="margin: 2px 0 10px;">A general metre-scale vertical-displacement
+      illustration, without assigning an earthquake magnitude.
+      <a href="https://tsunami.noaa.gov/tsunami-story/" target="_blank"
+         rel="noopener noreferrer">NOAA</a></dd>
+    <dt><strong>&asymp;5 m &middot; 2004 Sumatra earthquake</strong></dt>
+    <dd style="margin: 2px 0 10px;">One published source-deformation model estimated
+      peak seafloor uplift of 5.07 m; an approximate water-displacement comparison.
+      <a href="https://research.cfos.uaf.edu/tsunami/global/index.html" target="_blank"
+         rel="noopener noreferrer">Kowalik et al., 2005</a></dd>
+    <dt><strong>&asymp;8 m &middot; 2011 Tohoku earthquake</strong></dt>
+    <dd style="margin: 2px 0 10px;">A reconstruction estimated initial water-surface
+      elevation of 8 m near the trench.
+      <a href="https://doi.org/10.1029/2011GL049089" target="_blank"
+         rel="noopener noreferrer">Saito et al., 2011</a></dd>
+    <dt><strong>&asymp;15 m &middot; 1998 Papua New Guinea landslide tsunami</strong></dt>
+    <dd style="margin: 2px 0 10px;">Published reconstructions estimated maximum
+      initial wave amplitudes of 11&ndash;16 m for this submarine landslide event.
+      <a href="https://doi.org/10.1007/s11069-020-04050-4" target="_blank"
+         rel="noopener noreferrer">Sabeti &amp; Heidarzadeh, 2020</a></dd>
+    <dt><strong>&asymp;50 m &middot; 2018 Anak Krakatau flank collapse</strong></dt>
+    <dd style="margin: 2px 0 10px;">A numerical reconstruction generated a leading
+      elevation wave nearly 50 m high near the volcano.
+      <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC6697749/" target="_blank"
+         rel="noopener noreferrer">Grilli et al., 2019</a></dd>
+    <dt><strong>&asymp;100 m &middot; 2015 Taan Fiord rockslide tsunami</strong></dt>
+    <dd style="margin: 2px 0 10px;">Researchers estimated a near-source crest
+      elevation of 100 m.
+      <a href="https://repository.library.noaa.gov/view/noaa/26556/noaa_26556_DS1.pdf"
+         target="_blank" rel="noopener noreferrer">Higman et al., 2018</a></dd>
+  </dl>
+  <p style="margin: 0;">These compare displacement scales. Reproducing an event
+    also requires its source width, shape, flow, and geography. The app prescribes
+    an initial wave; landslide impact, volcanic collapse, and wave breaking are
+    outside its physics. Negative amplitude reverses the disturbance.</p>
+</section>
+"""
+
+SOURCE_WIDTH_HELP = """
+<section aria-label="Source width scale explained" style="
+    width: min(360px, calc(100vw - 64px)); max-height: 65vh; overflow-y: auto;
+    box-sizing: border-box; padding: 8px 12px; background: #ffffff; color: #1c3549;
+    font: 14px/1.45 'Segoe UI', sans-serif; white-space: normal; overflow-wrap: anywhere;">
+  <h3 style="margin: 0 0 8px; font-size: 16px;">Source width scale</h3>
+  <p style="margin: 0 0 10px;">Sets the horizontal breadth of the initial
+    disturbance along x. Amplitude controls its height. Width is a shape scale;
+    its relationship to the full footprint depends on the selected wavelet.</p>
+  <dl style="margin: 0;">
+    <dt><strong>Gaussian example</strong></dt>
+    <dd style="margin: 2px 0 10px;">For Gaussian uplift, this is the standard
+      deviation. A 4 km setting gives about 9.4 km between the two points at
+      half the peak height.</dd>
+    <dt><strong>Energy and duration</strong></dt>
+    <dd style="margin: 2px 0 10px;">For a small-amplitude source contained offshore,
+      with the same shape, propagation direction, and cross-section width,
+      initial energy is approximately proportional to amplitude squared times
+      source width. Doubling width approximately doubles energy. A broader pulse
+      lasts longer as it passes a point; run-up also depends on the bathymetry.</dd>
+    <dt><strong>Historical comparisons</strong></dt>
+    <dd style="margin: 2px 0 10px;">Matching an event's amplitude alone does not
+      match its size. A 2011 Tohoku reconstruction combined an 8 m peak with a
+      region above 2 m about 100 km wide. That region width is a different
+      measure from this Gaussian width scale.
+      <a href="https://doi.org/10.1029/2011GL049089" target="_blank"
+         rel="noopener noreferrer">Saito et al., 2011</a></dd>
+    <dt><strong>Cross-section width is separate</strong></dt>
+    <dd style="margin: 2px 0 10px;">Cross-section width (m) represents the slice
+      perpendicular to the screen. It scales reported joules and water volume;
+      wave heights and run-up stay the same in this 1D model.</dd>
+  </dl>
+  <p style="margin: 0; font-size: 12px;">Click the info icon to keep this card
+    open for reading or following the reference.</p>
+</section>
+"""
+
+# Keep Panel's hover/click behavior, with a circled i in place of its help glyph.
+INFO_ICON_CSS = """
+.bk-description { margin: 0; padding: 0; }
+.bk-description > .bk-icon {
+  background: none !important; mask: none !important; -webkit-mask: none !important;
+  width: 18px; height: 18px; box-sizing: border-box; border: 1.5px solid #147d92;
+  border-radius: 50%; color: #147d92; cursor: pointer; opacity: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.bk-description > .bk-icon::before {
+  content: "i"; background: none; mask: none; -webkit-mask: none;
+  font: bold 14px/1 Georgia, serif;
+}
+.bk-description > .bk-icon::after { display: none; }
+"""
+
+
+def info_icon(name, content):
+    """Use the same responsive, pinnable help card for source controls."""
+    return pn.widgets.TooltipIcon(
+        name=name,
+        value=Tooltip(content=BokehHTML(content), position="right",
+            attachment="horizontal", interactive=True),
+        width=22, height=22, align="start", margin=(10, 4, 0, 0),
+        stylesheets=[INFO_ICON_CSS],
+    )
 
 
 def number_slider(name, value, start, end, step, **kwargs):
@@ -140,6 +258,8 @@ class TsunamiLab:
             "gauge_offset": number_slider(name="Coastal gauge offshore distance (m)", value=300., start=1., end=10000., step=1., **stretch),
             "front_depth": number_slider(name="Reported wet-front depth (m)", value=.01, start=.0001, end=1., step=.0001, **stretch),
         }
+        self.amplitude_info = info_icon("Amplitude scale references", AMPLITUDE_HELP)
+        self.source_width_info = info_icon("Source width scale explained", SOURCE_WIDTH_HELP)
         self._set_source_position(self.w["source_x"].value)
         # These are view settings, separate from the solver's physical inputs.
         self.editor_limits = {
@@ -1001,7 +1121,10 @@ scales; the water surface uses its physical elevation without exaggeration.
             self.preset, pn.Row(self.load_preset, self.undo), w["length"],
             self.editor_limits["depth"], self.editor_limits["land"],
             pn.pane.Markdown("These two limits set the editor's visible vertical range. Depth is measured below sea level; land elevation is above it."),
-            pn.pane.Markdown("### Source"), w["wavelet"], w["amplitude"], w["source_width"], w["source_x"], w["direction"],
+            pn.pane.Markdown("### Source"), w["wavelet"],
+            pn.Row(w["amplitude"], self.amplitude_info, margin=0, sizing_mode="stretch_width"),
+            pn.Row(w["source_width"], self.source_width_info, margin=0, sizing_mode="stretch_width"),
+            w["source_x"], w["direction"],
             plot_pane(self.wave_plot),
             pn.pane.Markdown("### Space & time"), w["dx"], w["dt"], w["adaptive"], w["duration"], self.grid_details,
             pn.Accordion(("Water, boundaries & shoreline", pn.Column(w["width"], w["density"], w["manning"],
@@ -1041,7 +1164,7 @@ scales; the water surface uses its physical elevation without exaggeration.
         main_column = pn.Column(*main, margin=0, min_width=320, sizing_mode="stretch_width")
         return pn.template.FastListTemplate(title="Tsunami Lab · GPGN 436",
             sidebar=[sidebar_column], main=[main_column], main_layout=None,
-            sidebar_width=340, header_background="#102f44", accent_base_color=TEAL,
+            sidebar_width=420, header_background="#102f44", accent_base_color=TEAL,
             main_max_width="1400px")
 
 

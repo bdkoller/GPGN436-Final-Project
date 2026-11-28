@@ -108,6 +108,23 @@ Numeric sidebar controls use sliders with editable values for precise entry.
 Drag a handle and release it to update the preview, or type a value and press
 Enter. The exact node-coordinate editor retains its numeric input fields.
 
+Hover over the circled **i** beside **Source peak amplitude (m)** to open the
+amplitude scale references. Click the icon to keep the card open for reading,
+scrolling, or following its source links; click it again, close the card, or
+click elsewhere to dismiss it. The card includes 0.1, 1, 5, 8, 15, 50, and 100 m
+reference values. These are synthetic or approximate historical source/near-source
+comparisons, with the 5 m Sumatra reference explicitly describing seafloor uplift.
+Choosing the same amplitude alone does not reproduce an event. Source width,
+shape, flow, and geography also matter, and coastal crest/run-up are separate
+outputs. This help card does not change the solver or parameter values.
+
+The matching **i** beside **Source width scale (km)** explains horizontal source
+breadth, approximate energy scaling, pulse duration, and the Gaussian width
+definition (4 km gives about 9.4 km between half-height points). It also explains
+how historical source dimensions matter and distinguishes this control from
+**Cross-section width (m)**, which only scales volume and energy in the 1D model.
+Hover and click behavior matches the amplitude card.
+
 Under **Geometry**, set **Maximum depth (m)** and **Maximum land elevation (m)**
 to choose the node editor's visible vertical range. For example, 3000 m depth
 and 200 m land elevation show z from -3000 to +200 m. These view settings keep
@@ -653,3 +670,20 @@ References:
   tsunami modeling and wetting/drying context. GeoClaw itself is not a dependency.
 - [Panel documentation](https://panel.holoviz.org/) and
   [Bokeh documentation](https://docs.bokeh.org/).
+
+Amplitude-card references:
+
+- [NOAA, The Tsunami Story](https://tsunami.noaa.gov/tsunami-story/): general
+  earthquake generation and metre-scale vertical-displacement illustration.
+- [Kowalik et al., 2005, Indonesian tsunami source model](https://research.cfos.uaf.edu/tsunami/global/index.html):
+  modelled maximum seafloor uplift of 5.07 m for the 2004 event.
+- [Saito et al., 2011](https://doi.org/10.1029/2011GL049089): reconstructed 8 m
+  peak initial water elevation for the 2011 Tohoku tsunami.
+- [Sabeti and Heidarzadeh, 2020](https://doi.org/10.1007/s11069-020-04050-4):
+  published 11-16 m initial-amplitude estimates for the 1998 Papua New Guinea
+  submarine landslide tsunami; these are reconstructions, not direct source gauges.
+- [Grilli et al., 2019](https://pmc.ncbi.nlm.nih.gov/articles/PMC6697749/):
+  modelled leading elevation wave nearly 50 m high near Anak Krakatau following
+  its 2018 flank collapse.
+- [Higman et al., 2018](https://repository.library.noaa.gov/view/noaa/26556/noaa_26556_DS1.pdf):
+  estimated 100 m near-source crest for the 2015 Taan Fiord rockslide tsunami.

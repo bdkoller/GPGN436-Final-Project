@@ -25,6 +25,12 @@ and its saved 200 km scenario, with a shoreward Gaussian source and a longer
 CTCS stage limit. These are suggested experiment inputs, not measured results
 or a surveyed coastal profile; no run-up or handover outcome has been verified.
 
+Codex researched and drafted the source-amplitude reference card, including
+links to the cited NOAA explanation and historical source/near-source studies.
+The comparisons describe displacement scales, not calibrated event simulations.
+Codex also drafted the matching source-width card explaining the width scale,
+energy and duration effects, and the separate cross-section-width parameter.
+
 At the user's instruction, Codex did not execute the application, numerical
 comparisons, test suites, browser checks, or other validation commands. The
 verification notebook has no saved computed outputs. Its figures and error
