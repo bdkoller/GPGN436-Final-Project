@@ -14,6 +14,8 @@ import numpy as np
 WAVELETS = ("Gaussian uplift", "Ricker wavelet", "N-wave", "Solitary-shaped pulse")
 DIRECTIONS = ("Both directions", "Toward shore (+x)", "Offshore (-x)")
 BOUNDARIES = ("Open", "Reflecting")
+MAX_STEPS = 2_000_000
+MAX_CELL_UPDATES = 1_200_000_000
 SOLVERS = {
     "CTCS propagation + nonlinear run-up": "hybrid",
     "Nonlinear shallow-water": "nonlinear",
@@ -24,6 +26,11 @@ PRESETS = {
         (32000, -650), (40000, -180), (47000, -25), (50000, 0), (60000, 50),
     ),
     "Plane beach": ((0, -600), (18000, -600), (50000, 0), (60000, 187.5)),
+    # Stored on the common 60 km preset scale; intended dimensions use 200 km.
+    "Deep basin and gentle beach": (
+        (0, -1000), (42000, -1000), (48000, -200),
+        (53400, -20), (54000, 0), (60000, 50),
+    ),
     "Submerged ridge": (
         (0, -1000), (15000, -1000), (23000, -180), (28000, -180),
         (35000, -900), (42000, -200), (50000, 0), (60000, 80),
@@ -65,7 +72,7 @@ class Model:
     gauge_offset: float = 300.0
     max_frames: int = 241
     solver: str = "hybrid"
-    ctcs_duration: float = 120.0
+    ctcs_duration: float = 2400.0
     linear_tolerance: float = 0.05
 
     def __post_init__(self):
@@ -540,8 +547,13 @@ def simulate(
             break
         if cancelled is not None and cancelled():
             raise SimulationCancelled("Calculation cancelled.")
-        if step >= 200000 or step * model.cells >= 120_000_000:
-            raise ValueError("Calculation limit reached. Increase dx, increase the maximum dt, or shorten the duration.")
+        if step >= MAX_STEPS or step * model.cells >= MAX_CELL_UPDATES:
+            raise ValueError(
+                f"Calculation limit reached ({step:,} steps; "
+                f"{step * model.cells:,} cell updates). Limits are "
+                f"{MAX_STEPS:,} steps or {MAX_CELL_UPDATES:,} cell updates. "
+                "Increase dx or shorten the duration."
+            )
         if ctcs is not None and ctcs_steps >= ctcs.steps:
             handover("The requested CTCS stage time limit was reached.")
         if ctcs is not None:

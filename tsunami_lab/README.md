@@ -89,7 +89,7 @@ verification solver.
 ## Use
 
 Choose **Computation method** in the sidebar. In the default staged option,
-**CTCS stage limit (min)** sets a maximum initial CTCS interval (default 2 min).
+**CTCS stage limit (min)** sets a maximum initial CTCS interval (default 40 min).
 The solver can switch earlier when the wave reaches coastal guard cells or a
 local displacement/flow ratio reaches 5%. The full water-depth and discharge
 arrays then continue on the same grid with the nonlinear solver. This is a
@@ -240,7 +240,7 @@ dt <= 0.45 dx / max(sqrt(gH))
 ```
 
 The requested maximum dt is reduced in CFL-limited mode. A whole number of equal
-steps fits min(ctcs_duration, duration), with `ctcs_duration = 120` seconds by
+steps fits min(ctcs_duration, duration), with `ctcs_duration = 2400` seconds by
 default. Fixed mode rejects a requested dt above the stage's CFL bound. Reflecting
 edges have zero face discharge. Open domain edges use the approximate outgoing
 linear relation q = -sqrt(gH) eta on the left and +sqrt(gH) eta on the right,
@@ -405,8 +405,13 @@ when the source is well resolved.
 
 Peak metrics and histories use every numerical step. Up to about 241 full
 states are retained for animation, at approximately uniform time spacing;
-actual times are displayed. Source width must span at least three cells, and
-the app limits cells and work to keep accidental inputs manageable.
+actual times are displayed. Source width must span at least three cells.
+The grid limit is 6000 cells. Calculations may use up to 2,000,000 time steps
+or 1,200,000,000 cell updates (cells multiplied by steps), whichever is reached
+first. These work limits are ten times the previous budgets; there is no
+elapsed-time timeout. Long runs can still be cancelled, and CFL and numerical
+stability checks remain active. The work-limit message reports the counts and
+caps when a calculation stops.
 
 ### Energy and units
 
@@ -488,6 +493,57 @@ with one part traveling toward the shelf and one offshore. The shelf
 changes wave speed and amplitude; run-up appears only after water reaches the
 beach. Reflection from bed changes and numerical smoothing can change peaks.
 These are qualitative expectations, not reported results from an executed run.
+
+**Deep basin and gentle beach** is a synthetic profile with a long, flat
+offshore basin, a rising shelf, and low coastal terrain. At its intended
+**200 km domain length**, the bed nodes are:
+
+| Distance x (km) | Elevation z (m) |
+| --- | --- |
+| 0 | -1000 |
+| 140 | -1000 |
+| 160 | -200 |
+| 178 | -20 |
+| 180 | 0 |
+| 200 | 50 |
+
+The deep basin provides a long propagation interval at small relative wave
+amplitude. The land rises 50 m over the final 20 km (1:400), giving the moving
+wet front room to advance inland after nonlinear evolution begins. The geometry
+is an idealized experiment, not a surveyed location.
+
+For a class-method walkthrough that includes CTCS propagation and nonlinear
+run-up, open **`examples/deep_basin_gentle_beach.json`** using the sidebar's
+scenario file control. It supplies these settings together:
+
+| Control | Setting |
+| --- | --- |
+| Computation method | CTCS propagation + nonlinear run-up |
+| Domain length | 200 km |
+| CTCS stage limit | 30 min |
+| Spatial wavelet shape | Gaussian uplift |
+| Source peak amplitude | 5 m |
+| Source position | 20 km |
+| Source width scale | 4 km |
+| Initial propagation | Toward shore (+x) |
+| Requested dx | 100 m |
+| Maximum dt | 0.5 s |
+| Time stepping | CFL-limited |
+| Simulation duration | 55 min |
+| Manning n | 0 |
+
+The initial 5 m source is 0.5% of the 1000 m offshore depth. Its shoreward
+initialization directs the main pulse toward the beach, while the low coastal
+slope makes inundation easier to see. CTCS can hand over before its 30-minute
+limit if a guard triggers. Nonzero Manning roughness would skip CTCS entirely.
+Use the reported CTCS/nonlinear step counts and handover reason when explaining
+which methods actually ran. This scenario has not been executed here; its
+run-up height, inundation distance, and exact handover time remain to be measured.
+It complements the notebook's analytical comparisons rather than replacing them.
+
+Choosing the bathymetry dropdown instead changes only the nodes. Set the domain
+to **200 km** and use the settings above to reproduce the saved scenario;
+at other domain lengths, horizontal node positions scale as with all presets.
 
 **Netherlands - Delfland coast** is a simplified regional cross-section of the
 Delfland coast in South Holland, with a shallow North Sea shelf, sandy beach,

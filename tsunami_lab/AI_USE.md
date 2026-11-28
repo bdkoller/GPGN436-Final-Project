@@ -20,6 +20,11 @@ calculation is not claimed to be second order or verified merely by using CTCS.
 Relevant external references and the instructor's demo
 are acknowledged in README.md.
 
+Codex also drafted the synthetic Deep basin and gentle beach bathymetry preset
+and its saved 200 km scenario, with a shoreward Gaussian source and a longer
+CTCS stage limit. These are suggested experiment inputs, not measured results
+or a surveyed coastal profile; no run-up or handover outcome has been verified.
+
 At the user's instruction, Codex did not execute the application, numerical
 comparisons, test suites, browser checks, or other validation commands. The
 verification notebook has no saved computed outputs. Its figures and error

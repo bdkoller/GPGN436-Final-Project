@@ -121,7 +121,7 @@ class TsunamiLab:
         stretch = dict(sizing_mode="stretch_width")
         self.w = {
             "solver": pn.widgets.Select(name="Computation method", options=SOLVERS, value="hybrid", **stretch),
-            "ctcs_duration": number_slider(name="CTCS stage limit (min)", value=2., start=.01, end=60., step=.01, **stretch),
+            "ctcs_duration": number_slider(name="CTCS stage limit (min)", value=40., start=.01, end=60., step=.01, **stretch),
             "length": number_slider(name="Domain length (km)", value=60., start=1., end=1000., step=1., **stretch),
             "amplitude": number_slider(name="Source peak amplitude (m)", value=2., start=-100., end=100., step=.25, **stretch),
             "source_x": number_slider(name="Source position x (km)", value=16., start=0., end=60., step=.1, **stretch),

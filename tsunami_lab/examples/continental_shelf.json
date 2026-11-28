@@ -2,7 +2,7 @@
   "schema_version": 1,
   "parameters": {
     "solver": "hybrid",
-    "ctcs_duration": 120.0,
+    "ctcs_duration": 2400.0,
     "linear_tolerance": 0.05,
     "length": 60000.0,
     "dx": 75.0,
