@@ -443,7 +443,7 @@ when the source is well resolved.
 Peak metrics and histories use every numerical step. Up to about 241 full
 states are retained for animation, at approximately uniform time spacing;
 actual times are displayed. Source width must span at least three cells.
-The grid limit is 6000 cells. Calculations may use up to 2,000,000 time steps
+The grid limit is 12000 cells. Calculations may use up to 2,000,000 time steps
 or 1,200,000,000 cell updates (cells multiplied by steps), whichever is reached
 first. These work limits are ten times the previous budgets; there is no
 elapsed-time timeout. Long runs can still be cancelled, and CFL and numerical

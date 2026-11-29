@@ -103,8 +103,8 @@ class Model:
             raise ValueError("Use a CTCS linearity threshold no larger than 0.1.")
         if self.front_depth < self.dry_depth:
             raise ValueError("The shoreline reporting threshold must exceed the dry tolerance.")
-        if not 20 <= self.cells <= 6000:
-            raise ValueError("Choose a grid with 20 to 6000 cells; adjust domain length or dx.")
+        if not 20 <= self.cells <= 12000:
+            raise ValueError("Choose a grid with 20 to 12000 cells; adjust domain length or dx.")
 
     @property
     def cells(self):
