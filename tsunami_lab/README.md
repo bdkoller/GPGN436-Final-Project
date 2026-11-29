@@ -86,6 +86,12 @@ figures and errors, then save the notebook with its outputs. The notebook
 imports the application's actual `simulation.py`; it does not use a separate
 verification solver.
 
+The simplified notebook has four numbered checks. Run **Sections 1-3** first
+(CTCS accuracy, nonlinear dry-front accuracy, and still-water balance), then
+**Section 4** for the two longer deep-basin runs. The calculations are already
+configured. Fill in each **Your observations** cell and **Section 5: Your
+conclusion and submission check** using your actual results, then save outputs.
+
 ## Use
 
 Choose **Computation method** in the sidebar. In the default staged option,
@@ -195,7 +201,6 @@ Modules 04 through 09. The main connections are:
 | Module 06, hyperbolic PDEs | Three-level CTCS wave stencil, initial conditions, boundaries, and CFL stability in the default computation |
 | Module 07, interpolation | Piecewise linear interpolation of the seafloor |
 | Module 08, numerical integration | Cell sums for volume and mechanical energy |
-| Module 09, regression | Fitting a slope to log(error) against log(dx) in the verification notebook |
 | Modules 04 and 05 | Background on PDE classification, boundary conditions, and explicit versus implicit updates; no elliptic or heat-diffusion equation is added to the tsunami model |
 
 ### Governing equations
@@ -592,27 +597,30 @@ linear long-wave speed is sqrt(9.81*100) = approximately 31.32 m/s. A 10 km
 travel distance then takes approximately 319.3 s, or 5.32 min. Use a small,
 well-resolved disturbance and avoid boundary reflections when comparing.
 
-The notebook includes the following checks for you to run:
+The simplified notebook includes four checks for you to run:
 
-1. **Lake at rest:** a non-flat bed with wet/dry land, zero initial disturbance,
-   and zero discharge should stay still (up to roundoff).
-2. **Ritter dry-bed dam break:** comparison to an exact nonlinear shallow-water
-   rarefaction solution, including a moving wet/dry front and grid refinement.
-3. **Small-amplitude flat-bottom wave:** comparison to the class d'Alembert
-   solution. This is an asymptotic comparison for the nonlinear solver, not an
-   exact finite-amplitude nonlinear solution.
-4. **Time refinement:** compare the same fixed spatial grid to a much smaller
-   time-step reference, separating temporal error from spatial diffusion.
-5. **CTCS propagation:** the exact linear Gaussian comparison with space and
-   time refinement, through the application's default computation path with
-   the interval deliberately ending before handover.
-6. **Handover and continuation:** both stages in one run, followed by an
-   independent nonlinear continuation from the exposed handover state; compare
-   transferred depth, discharge, volume, energy, and the final state. Examine
-   sensitivity to CTCS stage duration.
-7. **Coastal comparison:** staged and nonlinear-only continental-shelf runs at
-   multiple grid spacings. This is a numerical resolution comparison, not an
-   analytical validation of beach run-up.
+1. **CTCS propagation:** compare a flat-bottom Gaussian to the exact linear
+   d'Alembert solution, including surface/discharge errors and three grids.
+   The interval deliberately stays entirely in CTCS. A separate fixed-grid dt
+   study compares against a smaller-step numerical reference; its own finite
+   time error and the remaining analytical spatial error are explained.
+2. **Ritter dry-bed dam break:** compare the nonlinear solver to an exact
+   shallow-water rarefaction solution at three resolutions, including depth,
+   discharge, and a wet-front comparison using matched depth thresholds.
+3. **Still-water balance:** an uneven bed with zero disturbance and dry land
+   should remain stationary, with absolute depth/discharge errors reported.
+4. **Deep basin and gentle beach:** load the saved scenario and run the staged
+   calculation at dx = 200 and 100 m, keeping all physical inputs fixed.
+   Report actual stage counts, handover, coastal metrics, and budget residuals.
+   This is a functional and resolution comparison, not an analytical run-up
+   benchmark or a handover-time sensitivity study.
+
+The duplicate nonlinear small-wave study, separate nonlinear time study,
+standalone continuation/handover sweep, and six-run coastal solver comparison
+were removed to keep the notebook focused. The two analytical problems cover
+the actual CTCS and nonlinear update paths; the full coastal application need
+not itself have an analytical solution. Execution, interpretation, and saved
+outputs are still required before numerical conclusions can be drawn.
 
 Green's law (amplitude proportional to h0^(-1/4)) is a gradual-depth,
 small-amplitude approximation; it should not be extrapolated to zero depth

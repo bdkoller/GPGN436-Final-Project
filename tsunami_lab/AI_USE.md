@@ -13,8 +13,11 @@ the Module 06 CTCS wave stencil to linear, variable-depth shallow-water
 propagation, then transfers the complete depth and discharge state once to the
 nonlinear solver. The original nonlinear-only computation remains selectable.
 Codex drafted the CTCS Taylor start, staggered discharge reconstruction, handover
-triggers, interface controls, documentation, and additional notebook comparisons
-for CTCS accuracy, transfer/continuation, and coastal resolution. The hybrid's
+triggers, interface controls, documentation, and notebook comparisons. On November
+28, 2026, the notebook was simplified to four checks: exact linear CTCS propagation
+with grid/time refinement, an exact nonlinear dry-bed dam break, still-water
+balance, and a two-grid deep-basin example. Duplicate small-wave studies and
+standalone handover/solver-comparison sweeps were removed. The hybrid's
 nonlinear stage is still an extension beyond the class wave stencil; the full
 calculation is not claimed to be second order or verified merely by using CTCS.
 Relevant external references and the instructor's demo
