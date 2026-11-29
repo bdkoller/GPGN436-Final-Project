@@ -20,8 +20,9 @@ the nonlinear stage is responsible for moving the shoreline and flooding land.
 `simulation.py` in the `tsunami-lab` environment. All four tests have saved
 outputs and interpretations: linear CTCS propagation, the nonlinear Ritter
 dry-bed problem, still-water balance, and nonbreaking plane-beach run-up.
-The run-up test exercises both solver stages and improves agreement with its
-asymptotic reference under refinement, but remains sensitive to grid spacing.
+The run-up test exercises both solver stages and shows smaller changes between
+successively finer grids. Its finest results exceed the approximate reference,
+and resolution sensitivity remains.
 The deep-basin working example also has saved application results, documented
 under [Examples and expected behavior](#examples-and-expected-behavior).
 
@@ -304,7 +305,7 @@ The hybrid result does not inherit second-order accuracy from its initial CTCS
 stage: the later nonlinear flux is first order, and physical linearization,
 boundary treatment, discharge interpolation, and switching also contribute error.
 Tests 1-3 check the stages separately with analytical comparisons and still-water
-balance. The executed Test 4 compares plane-beach run-up at three spacings and
+balance. The executed Test 4 compares plane-beach run-up at four spacings and
 repeats its finest grid with the staged solver. Both stages take steps, and
 the staged maximum is 0.1259 m below the nonlinear-only result for this case.
 Its scalar approximate reference does not establish exact handover or wave-field
@@ -716,7 +717,7 @@ well-resolved disturbance and avoid boundary reflections when comparing.
    discharge departures from the exact rest state are reported.
 4. **Plane-beach run-up:** a nonbreaking solitary-shaped pulse with H/d = 0.019
    approaches a 1:19.85 slope from 100 m depth. Nonlinear runs at dx = 10, 5,
-   and 2.5 m compare the app's reported maximum run-up with the Synolakis
+   2.5, and 1.25 m compare the app's reported maximum run-up with the Synolakis
    asymptotic law. The finest case repeats with the staged solver and reports
    actual stage counts, handover, and the change from nonlinear-only. Plots
    show run-up histories, reference differences, and shoreline snapshots.
@@ -739,24 +740,34 @@ Test 4's saved maximum-run-up results use a reference of **8.8974 m**:
 | Nonlinear | 10 | 7.3048 | -17.90 |
 | Nonlinear | 5 | 8.1864 | -7.99 |
 | Nonlinear | 2.5 | 8.8791 | -0.21 |
-| Staged CTCS + nonlinear | 2.5 | 8.7531 | -1.62 |
+| Nonlinear | 1.25 | 9.1625 | +2.98 |
+| Staged CTCS + nonlinear | 1.25 | 9.0365 | +1.56 |
 
-The nonlinear reference difference decreases on these grids, but the last
-refinement still raises the maximum by 0.6927 m, about 8.5% of the 5 m result.
-The finest-grid bed-elevation increment is 0.1259 m, larger than the 0.0183 m
-reference mismatch. Thus the 0.21% agreement is not an established numerical
-accuracy or evidence of a grid-independent answer. No run-up convergence order
-is inferred from this comparison. The histories also show that recession is
-more sensitive to resolution than the close finest-grid maxima suggest.
+Successive nonlinear grid refinements raise the maximum by 0.8816, 0.6927,
+and 0.2834 m. The final change, from 2.5 m to 1.25 m, is about 3.2% of the
+2.5 m result. The decreasing increments suggest less sensitivity to spacing,
+but do not establish a grid-independent answer or a convergence order.
 
-The staged run takes **1202 CTCS steps and 5966 nonlinear steps**, switching
-at **43.17 s** when the signal reaches the coastal guard cells. Its maximum
-is 0.1259 m (about 1.42%) below nonlinear-only, one bed-elevation increment
-at this grid. Reported inundation is 175.00 m versus 177.50 m for nonlinear-only
+Agreement with the reference is not monotonic: the 2.5 m result is 0.21%
+below it, while the finest nonlinear result is 2.98% above it. The earlier
+close match may include cancellation between numerical and reference effects;
+it does not establish 0.21% numerical accuracy. The reference is approximate,
+and this experiment does not isolate the cause of the remaining difference.
+The finest-grid bed-elevation increment is 0.0630 m, a reporting scale rather
+than a bound on the total run-up error. All four grids are retained.
+
+The finest staged run takes **2549 CTCS steps and 11783 nonlinear steps**,
+switching at **45.78 s** when the signal reaches the coastal guard cells.
+Its maximum is 0.1259 m (about 1.37%) below nonlinear-only, approximately two
+bed-elevation increments at this grid. Reported inundation is 180.00 m versus
+182.50 m for nonlinear-only
 and a zero-depth reference excursion of 176.61 m. The app measures run-up at a
 wet cell center and inundation at a cell edge, so these measures do not have
-identical spatial offsets. This is evidence that both stages ran and records
-their effect on this output; it is not an exact handover-accuracy test.
+identical spatial offsets. Both finest-grid runs exceed the reference maximum;
+the staged result is closer to it in this comparison, which alone does not
+prove that the staged method is more accurate. This is evidence that both
+stages ran and records their effect on this output; it is not an exact
+handover-accuracy test.
 
 The small-step reference retains finite temporal error. Its difference from
 another numerical run estimates time-discretization differences on the same
