@@ -5,3 +5,5 @@
 2. Create the Conda environment: `conda env create -f environment.yml --solver libmamba`
 3. Activate the environment: `conda activate tsunami-lab`
 4. Launch the app: `python -m panel serve app.py --show`
+
+Alternatively, visit `https://bdkoller.github.io/mines/projects/tsunami-simulation-lab/index.html` and run the app through render from there. Full screen option near the top of the page.
