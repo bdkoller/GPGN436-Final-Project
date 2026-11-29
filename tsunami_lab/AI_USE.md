@@ -1,46 +1,65 @@
-# AI use and development status
+# AI use and verification status
 
 Benjamin Koller used OpenAI Codex to read the supplied class notes and assignment,
 discuss modeling scope, and draft the numerical model, Panel interface,
-documentation, sample scenario, and verification notebook. The selected scope
-is a one-dimensional depth-averaged tsunami cross-section, following a discussion
-of the larger scope of a full x-z fluid model.
+documentation, example scenarios, and an earlier verification-notebook draft.
+The selected model is a one-dimensional depth-averaged tsunami cross-section.
+Benjamin reports no Claude assistance.
 
 The implementation uses NumPy rather than an existing specialized tsunami
-simulator. The nonlinear flux and hydrostatic shoreline treatment are extensions
-of the explicit wave/CFL concepts in class. The default computation now adapts
-the Module 06 CTCS wave stencil to linear, variable-depth shallow-water
-propagation, then transfers the complete depth and discharge state once to the
-nonlinear solver. The original nonlinear-only computation remains selectable.
-Codex drafted the CTCS Taylor start, staggered discharge reconstruction, handover
-triggers, interface controls, documentation, and notebook comparisons. On November
-28, 2026, the notebook was simplified to four checks: exact linear CTCS propagation
-with grid/time refinement, an exact nonlinear dry-bed dam break, still-water
-balance, and a two-grid deep-basin example. Duplicate small-wave studies and
-standalone handover/solver-comparison sweeps were removed. The hybrid's
-nonlinear stage is still an extension beyond the class wave stencil; the full
-calculation is not claimed to be second order or verified merely by using CTCS.
-Relevant external references and the instructor's demo
-are acknowledged in README.md.
+simulator. Codex drafted the variable-depth CTCS update, Taylor start, discharge
+reconstruction, handover logic, nonlinear shallow-water flux, hydrostatic bed
+correction, wet/dry handling, energy diagnostics, and interface controls.
+The CTCS stage connects to Module 06; the nonlinear shoreline treatment extends
+beyond the supplied class wave stencil. The complete staged calculation is not
+claimed to be second order simply because its initial stage uses CTCS.
 
-Codex also drafted the synthetic Deep basin and gentle beach bathymetry preset
-and its saved 200 km scenario, with a shoreward Gaussian source and a longer
-CTCS stage limit. These are suggested experiment inputs, not measured results
-or a surveyed coastal profile; no run-up or handover outcome has been verified.
+Benjamin selected `verification.ipynb` as the sole verification notebook and
+reran it in the local `tsunami-lab` environment on November 28, 2026. Its saved
+setup output identifies this project's `tsunami_lab/simulation.py`. The notebook
+calls the same `simulation.simulate` as the app for four checks: a linear
+d'Alembert wave, the nonlinear Ritter dry-bed problem, still-water balance,
+and nonbreaking plane-beach run-up against an asymptotic reference.
+The numerical tables and interpretations describe that student-run evidence.
 
-Codex researched and drafted the source-amplitude reference card, including
-links to the cited NOAA explanation and historical source/near-source studies.
-The comparisons describe displacement scales, not calibrated event simulations.
-Codex also drafted the matching source-width card explaining the width scale,
-energy and duration effects, and the separate cross-section-width parameter.
+Codex reviewed the selected notebook and revised its direct import, comment
+formatting, model-default reference, CFL/error explanations, limitations, plot
+labels, and dry-land mask. Benjamin reran Tests 1-3 and saved their refreshed
+outputs. Those existing benchmark inputs and solver calculations are unchanged.
+Codex did not execute the notebook, application, tests, browser checks, or
+installation checks.
 
-At the user's instruction, Codex did not execute the application, numerical
-comparisons, test suites, browser checks, or other validation commands. The
-verification notebook has no saved computed outputs. Its figures and error
-tables must be generated, reviewed, and saved by the student before submission.
-No numerical pass/fail, convergence rate, run-up value, or functioning-runtime
-claim is made based on unexecuted code.
+At Benjamin's request, Codex added Test 4 in the same notebook style: a
+nonbreaking plane-beach run-up check using the Synolakis asymptotic maximum
+reference, three nonlinear grids, and one finest-grid staged comparison.
+Codex consulted the original study, NOAA benchmark description, and the
+University of Delaware benchmark report cited in the README. The setup ties
+source width and flow to the benchmark and documents a small finite-tail
+cutoff, the app's wet-front reporting threshold, and the reference's limits.
+Test 4 calls the existing simulator and does not change simulation.py or app.py.
+Benjamin executed Test 4 and saved its tables and plots. Codex read those saved
+outputs and completed the interpretation, overall summary, README, and checklist.
+The finest nonlinear run gives 8.8791 m run-up against an 8.8974 m reference;
+the staged run gives 8.7531 m and takes both CTCS and nonlinear steps.
+The interpretation also records the remaining 0.6927 m change between the two
+finest nonlinear grids, so close reference agreement is not presented as
+grid-independent accuracy. Codex did not execute or change these calculations.
 
-The student is responsible for reviewing the code, running independent
-verification, understanding the governing equations and numerical extensions,
-and explaining assumptions and limitations during the final presentation.
+The analytical tests provide evidence for the individual solver paths under
+the stated conditions. They do not establish exact coastal run-up, handover
+accuracy, or a calibrated prediction for a real coastline. Thin-front lag in
+the Ritter test remains a documented limitation. The synthetic Deep basin and
+gentle beach preset and its 200 km JSON scenario were drafted by Codex; measured
+results for that full coastal example have not yet been recorded in the project.
+
+Codex also researched and drafted the amplitude and source-width help cards,
+including historical source-scale references and the distinction between
+source breadth and the cross-section width used to scale energy and volume.
+Those comparisons describe displacement scales rather than reproducing the
+historical events.
+
+The course notes, instructor's demo, numerical-method sources, bathymetry
+context, and source-scale studies are acknowledged in
+[README.md](README.md#files-and-references). Benjamin remains responsible for
+reviewing the code and results, completing runtime checks, and understanding
+the governing equations, numerical methods, assumptions, and limitations.

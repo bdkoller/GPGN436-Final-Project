@@ -16,10 +16,13 @@ evolution. **Nonlinear shallow-water** retains the original nonlinear update
 throughout. Both computation options support the existing coastal outputs;
 the nonlinear stage is responsible for moving the shoreline and flooding land.
 
-**Development status:** The files have been authored without running the app,
-tests, browser checks, or verification calculations, as requested. The included
-verification notebook is deliberately unexecuted. Run it and save its outputs
-before treating the project as verified or submitting it for the assignment.
+**Verification status:** Benjamin ran `verification.ipynb` against this project's
+`simulation.py` in the `tsunami-lab` environment. All four tests have saved
+outputs and interpretations: linear CTCS propagation, the nonlinear Ritter
+dry-bed problem, still-water balance, and nonbreaking plane-beach run-up.
+The run-up test exercises both solver stages and improves agreement with its
+asymptotic reference under refinement, but remains sensitive to grid spacing.
+The separate deep-basin working example still needs documented application results.
 
 ## Install and launch
 
@@ -81,16 +84,20 @@ python -m jupyter lab verification.ipynb
 ```
 
 Kernel registration is needed only once. Select **Python (tsunami-lab)** in the
-notebook. Run all cells, examine the
-figures and errors, then save the notebook with its outputs. The notebook
-imports the application's actual `simulation.py`; it does not use a separate
-verification solver.
+notebook. Keep the notebook's working directory at `tsunami_lab`: its direct
+`import simulation` loads the neighboring `simulation.py` without path-selection
+conditionals. The setup cell prints the imported module's location.
 
-The simplified notebook has four numbered checks. Run **Sections 1-3** first
-(CTCS accuracy, nonlinear dry-front accuracy, and still-water balance), then
-**Section 4** for the two longer deep-basin runs. The calculations are already
-configured. Fill in each **Your observations** cell and **Section 5: Your
-conclusion and submission check** using your actual results, then save outputs.
+The notebook has four numbered tests and an overall summary. It imports the
+same `simulation.simulate` used by the app; it does not implement a separate
+verification solver. Model defaults are defined by `Model` in `simulation.py`,
+and each test describes its overrides, bed, and initial condition.
+
+For a complete reproduction, restart the kernel, run the cells from top to
+bottom, inspect the figures and quantitative errors, and save with outputs.
+All four tests retain Benjamin's local results and completed interpretations.
+The final section summarizes what those results support and their limitations.
+No separate numerical solver or additional benchmark dependency is needed.
 
 ## Use
 
@@ -295,8 +302,13 @@ being extended to solve dry cells or nonlinear bores.
 The hybrid result does not inherit second-order accuracy from its initial CTCS
 stage: the later nonlinear flux is first order, and physical linearization,
 boundary treatment, discharge interpolation, and switching also contribute error.
-The notebook checks CTCS separately, the state transfer, and coastal comparison
-of both computation options. None of these comparisons has been executed here.
+Tests 1-3 check the stages separately with analytical comparisons and still-water
+balance. The executed Test 4 compares plane-beach run-up at three spacings and
+repeats its finest grid with the staged solver. Both stages take steps, and
+the staged maximum is 0.1259 m below the nonlinear-only result for this case.
+Its scalar approximate reference does not establish exact handover or wave-field
+accuracy. The saved deep-basin scenario remains a separate complete-application
+example whose expected results still need documentation.
 
 **The necessary extension:** The fixed-domain CTCS acoustic-wave stencil in
 Module 06 does not by itself move the wet/dry shoreline. The nonlinear stage uses
@@ -412,8 +424,10 @@ distance-decay factor. The default right boundary is beyond the dry beach.
   advancing water above the specified reporting threshold (default 0.01 m).
   It is referenced to still-water level, not a wave-height multiplier.
 - **Inundation:** the landward distance from the initial shoreline to the edge
-  of the last consecutively wetted land cell. Horizontal uncertainty is of
-  order dx; vertical uncertainty also depends on local bed slope.
+  of the last consecutively wetted land cell. Its reported location is
+  quantized at approximately dx, but total numerical error can be much larger
+  because of front smoothing and threshold sensitivity. Run-up elevation
+  resolution also depends on local bed slope.
 - **Arrival:** the first coastal-gauge time with |eta| >= max(0.01 m, 1% of
   |source amplitude|). It is a reporting threshold, not an exact leading-front
   travel time.
@@ -597,30 +611,96 @@ linear long-wave speed is sqrt(9.81*100) = approximately 31.32 m/s. A 10 km
 travel distance then takes approximately 319.3 s, or 5.32 min. Use a small,
 well-resolved disturbance and avoid boundary reflections when comparing.
 
-The simplified notebook includes four checks for you to run:
+`verification.ipynb` contains these four checks:
 
-1. **CTCS propagation:** compare a flat-bottom Gaussian to the exact linear
-   d'Alembert solution, including surface/discharge errors and three grids.
-   The interval deliberately stays entirely in CTCS. A separate fixed-grid dt
-   study compares against a smaller-step numerical reference; its own finite
-   time error and the remaining analytical spatial error are explained.
-2. **Ritter dry-bed dam break:** compare the nonlinear solver to an exact
-   shallow-water rarefaction solution at three resolutions, including depth,
-   discharge, and a wet-front comparison using matched depth thresholds.
-3. **Still-water balance:** an uneven bed with zero disturbance and dry land
-   should remain stationary, with absolute depth/discharge errors reported.
-4. **Deep basin and gentle beach:** load the saved scenario and run the staged
-   calculation at dx = 200 and 100 m, keeping all physical inputs fixed.
-   Report actual stage counts, handover, coastal metrics, and budget residuals.
-   This is a functional and resolution comparison, not an analytical run-up
-   benchmark or a handover-time sensitivity study.
+1. **CTCS propagation:** a 0.1 m Gaussian over a flat 100 m depth, compared
+   with the d'Alembert surface solution at 600 s. Five grids range from
+   dx = 1000 to 62.5 m, with CFL-limited time steps. A fixed-grid study at
+   dx = 250 m varies dt and compares with both the analytical solution and
+   a small-step numerical reference. All these runs remain in CTCS.
+2. **Ritter dry-bed dam break:** the nonlinear solver releases a 10 m
+   reservoir onto a flat dry bed and is compared with the exact solution at
+   200 s. Five grids range from dx = 100 to 6.25 m. Depth/discharge errors,
+   matched-threshold front errors, and a fixed-grid CFL study are reported.
+3. **Still-water balance:** the continental-shelf bed with zero disturbance
+   runs for one hour at dx = 100 m using nonlinear evolution. Depth and
+   discharge departures from the exact rest state are reported.
+4. **Plane-beach run-up:** a nonbreaking solitary-shaped pulse with H/d = 0.019
+   approaches a 1:19.85 slope from 100 m depth. Nonlinear runs at dx = 10, 5,
+   and 2.5 m compare the app's reported maximum run-up with the Synolakis
+   asymptotic law. The finest case repeats with the staged solver and reports
+   actual stage counts, handover, and the change from nonlinear-only. Plots
+   show run-up histories, reference differences, and shoreline snapshots.
 
-The duplicate nonlinear small-wave study, separate nonlinear time study,
-standalone continuation/handover sweep, and six-run coastal solver comparison
-were removed to keep the notebook focused. The two analytical problems cover
-the actual CTCS and nonlinear update paths; the full coastal application need
-not itself have an analytical solution. Execution, interpretation, and saved
-outputs are still required before numerical conclusions can be drawn.
+Saved results from the executed Tests 1-3 include:
+
+| Check | Measured result |
+| --- | --- |
+| CTCS at dx = 250 m | Relative L2 surface error 0.006703; maximum pointwise error 0.3387 mm for a 50 mm pulse |
+| CTCS grid/time refinement | Fitted order 2.00 when dx and dt shrink together; fixed-grid differences from the small-dt reference have fitted order 2.09 |
+| Ritter at dx = 12.5 m | Relative L1 error 0.008671 for depth and 0.03493 for discharge |
+| Ritter grid refinement | Fitted depth/discharge orders 0.70 and 0.65 over the tested grids |
+| Ritter thin front at dx = 6.25 m | The 0.01 m threshold front lags the exact matched-threshold position by about 443 m; the 0.5 m threshold error is about -2 m |
+| Still water after one hour | Maximum depth departure 4.55e-13 m; maximum discharge magnitude 5.29e-10 m²/s |
+
+Test 4's saved maximum-run-up results use a reference of **8.8974 m**:
+
+| Solver | dx (m) | Maximum run-up (m) | Difference from reference (%) |
+| --- | --- | --- | --- |
+| Nonlinear | 10 | 7.3048 | -17.90 |
+| Nonlinear | 5 | 8.1864 | -7.99 |
+| Nonlinear | 2.5 | 8.8791 | -0.21 |
+| Staged CTCS + nonlinear | 2.5 | 8.7531 | -1.62 |
+
+The nonlinear reference difference decreases on these grids, but the last
+refinement still raises the maximum by 0.6927 m, about 8.5% of the 5 m result.
+The finest-grid bed-elevation increment is 0.1259 m, larger than the 0.0183 m
+reference mismatch. Thus the 0.21% agreement is not an established numerical
+accuracy or evidence of a grid-independent answer. No run-up convergence order
+is inferred from this comparison. The histories also show that recession is
+more sensitive to resolution than the close finest-grid maxima suggest.
+
+The staged run takes **1202 CTCS steps and 5966 nonlinear steps**, switching
+at **43.17 s** when the signal reaches the coastal guard cells. Its maximum
+is 0.1259 m (about 1.42%) below nonlinear-only, one bed-elevation increment
+at this grid. Reported inundation is 175.00 m versus 177.50 m for nonlinear-only
+and a zero-depth reference excursion of 176.61 m. The app measures run-up at a
+wet cell center and inundation at a cell edge, so these measures do not have
+identical spatial offsets. This is evidence that both stages ran and records
+their effect on this output; it is not an exact handover-accuracy test.
+
+The small-step reference retains finite temporal error. Its difference from
+another numerical run estimates time-discretization differences on the same
+grid; its analytical error is predominantly spatial in this test, rather than
+an exact pure spatial error. The lower analytical error at the larger CTCS
+step is specific to the tested case and steps. Reducing dt at fixed dx stays
+within the CFL upper bound but does not necessarily reduce total error.
+
+The Ritter front lag is a limitation observed in that problem, not proof that
+every coastal prediction underestimates inundation. The still-water result
+supports balance to roundoff for the tested state, without establishing moving
+beach accuracy. The full coastal application does not need its own analytical
+solution, but its documented working example is still pending. The first three
+checks establish neither handover accuracy nor moving-beach run-up accuracy;
+Test 4 adds the limited run-up evidence described above.
+
+Test 4 is a focused run-up reference check. Its reference is
+`R/d = 2.831 sqrt(cot(beta)) (H/d)^(5/4)` for a small nonbreaking wave.
+It is an asymptotic maximum, not an exact time-dependent solution. The source
+width and initial flow follow the benchmark approximation. The identical pulse
+in both modes has tails below 0.001 of its peak removed, omitting about 0.05%
+of the ideal pulse volume and keeping the initial signal away from the coastal
+guard. This modification is documented in the notebook and contributes to
+reference uncertainty. It does not alter the solver or its trigger thresholds.
+
+The reported run-up retains the app's 0.01 m wet-front threshold; the reference
+uses a zero-depth contact line. Interpret differences in light of that mismatch,
+bed-cell quantization, numerical smoothing, and the approximate reference.
+Grid refinement measures sensitivity rather than guaranteeing convergence to
+this particular law. These calculations do not isolate the contributions from
+the reporting threshold, initial-condition approximation, cutoff, and numerical
+error. They support this one nonbreaking plane-beach case, without establishing
+accuracy for arbitrary coastal geometry or breaking waves.
 
 Green's law (amplitude proportional to h0^(-1/4)) is a gradual-depth,
 small-amplitude approximation; it should not be extrapolated to zero depth
@@ -653,7 +733,9 @@ what this stated model predicts, not a calibrated real-coast forecast.
   CTCS and nonlinear updates, staged handover, energy accounting, and diagnostics;
   independent of Panel/Bokeh.
 - `app.py`: Panel/Bokeh editor, controls, calculation thread, playback, and files.
-- `verification.ipynb`: unexecuted analytical comparisons and refinement studies.
+- `verification.ipynb`: four executed checks with saved outputs and interpretations:
+  CTCS propagation, Ritter dam break, still-water balance, and plane-beach
+  run-up with a staged-solver comparison.
 - `environment.yml`: dedicated Conda environment with Python and dependencies.
 - `requirements.txt`: application and notebook package version bounds.
 - `AI_USE.md`: development attribution and verification status.
@@ -674,6 +756,12 @@ References:
   [Author preprint](https://www.math.ntnu.no/conservation/2003/044.html).
 - Ritter, A., *Die Fortpflanzung der Wasserwellen*, 1892: analytical dry-bed
   dam-break rarefaction used in the notebook.
+- [Synolakis, 1987, The runup of solitary waves](https://doi.org/10.1017/S002211208700329X):
+  nonbreaking plane-beach run-up theory.
+- [NOAA, Solitary Wave on a Canonical Beach](https://nctr.pmel.noaa.gov/benchmark/Laboratory/Laboratory_CanonicalBathymetry/index.html):
+  benchmark geometry, source positioning, and nonbreaking-wave context.
+- [Zhang et al., 2017, NHWAVE benchmark report, Section 4.1](https://bpb-us-w2.wpmucdn.com/sites.udel.edu/dist/0/7241/files/2018/03/CACR-17-03-Zhang-etal-NHWAVE-1z0zfv5.pdf):
+  the run-up law and its use as a reference. NHWAVE is not a project dependency.
 - [GeoClaw description](https://www.clawpack.org/geoclaw.html): depth-averaged
   tsunami modeling and wetting/drying context. GeoClaw itself is not a dependency.
 - [Panel documentation](https://panel.holoviz.org/) and
