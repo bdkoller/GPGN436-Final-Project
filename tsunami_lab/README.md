@@ -22,7 +22,8 @@ outputs and interpretations: linear CTCS propagation, the nonlinear Ritter
 dry-bed problem, still-water balance, and nonbreaking plane-beach run-up.
 The run-up test exercises both solver stages and improves agreement with its
 asymptotic reference under refinement, but remains sensitive to grid spacing.
-The separate deep-basin working example still needs documented application results.
+The deep-basin working example also has saved application results, documented
+under [Examples and expected behavior](#examples-and-expected-behavior).
 
 ## Install and launch
 
@@ -307,8 +308,8 @@ balance. The executed Test 4 compares plane-beach run-up at three spacings and
 repeats its finest grid with the staged solver. Both stages take steps, and
 the staged maximum is 0.1259 m below the nonlinear-only result for this case.
 Its scalar approximate reference does not establish exact handover or wave-field
-accuracy. The saved deep-basin scenario remains a separate complete-application
-example whose expected results still need documentation.
+accuracy. The saved deep-basin scenario provides a separate complete-application
+example with recorded coastal outputs and energy-budget limitations below.
 
 **The necessary extension:** The fixed-domain CTCS acoustic-wave stencil in
 Module 06 does not by itself move the wet/dry shoreline. The nonlinear stage uses
@@ -549,8 +550,9 @@ wet front room to advance inland after nonlinear evolution begins. The geometry
 is an idealized experiment, not a surveyed location.
 
 For a class-method walkthrough that includes CTCS propagation and nonlinear
-run-up, open **`examples/deep_basin_gentle_beach.json`** using the sidebar's
-scenario file control. It supplies these settings together:
+run-up, open [deep_basin_gentle_beach.json](examples/deep_basin_gentle_beach.json)
+using the sidebar's **Open a saved scenario (.json)** control. It supplies
+these settings together:
 
 | Control | Setting |
 | --- | --- |
@@ -562,20 +564,107 @@ scenario file control. It supplies these settings together:
 | Source position | 20 km |
 | Source width scale | 4 km |
 | Initial propagation | Toward shore (+x) |
-| Requested dx | 100 m |
+| Requested dx | 50 m |
 | Maximum dt | 0.5 s |
 | Time stepping | CFL-limited |
 | Simulation duration | 55 min |
 | Manning n | 0 |
+| Cross-section width | 1000 m |
+| Water density | 1025 kg/m³ |
+| Wet-front reporting threshold | 0.01 m |
 
 The initial 5 m source is 0.5% of the 1000 m offshore depth. Its shoreward
 initialization directs the main pulse toward the beach, while the low coastal
 slope makes inundation easier to see. CTCS can hand over before its 30-minute
 limit if a guard triggers. Nonzero Manning roughness would skip CTCS entirely.
-Use the reported CTCS/nonlinear step counts and handover reason when explaining
-which methods actually ran. This scenario has not been executed here; its
-run-up height, inundation distance, and exact handover time remain to be measured.
-It complements the notebook's analytical comparisons rather than replacing them.
+Benjamin ran this scenario through the app at 100 m and 50 m spacing. The saved
+JSON now selects 50 m, and the results below refer to that run. To reproduce the working
+example, load the JSON, retain its settings, press **Run simulation**, and let
+the calculation finish. Loading this file sets the CTCS cap to 30 minutes,
+overriding the app's 40-minute startup value. Compare the completed metrics
+and summary with the following recorded results; the values are rounded for
+display and should be approximately reproduced with the same code and inputs.
+
+| Quantity | Saved result |
+| --- | --- |
+| Completed simulation time | 55 min (3300 s) |
+| Actual Δx | 50 m |
+| Actual Δt range | 0.216–0.2272 s |
+| Explicit steps | 14532: 6987 CTCS and 7545 nonlinear |
+| CTCS constant Δt | 0.2272 s |
+| Handover time | 26.45 min (1587.15 s) |
+| Coastal gauge | x = 179.675 km; initial depth 3.25 m; 325 m offshore |
+| Threshold arrival at the gauge | 34.76 min |
+| Peak coastal crest at the gauge | 8.56 m above sea level |
+| Maximum run-up | 26.44 m above sea level |
+| Maximum inundation | 10600 m inland from the initial shore at x = 180 km |
+
+Handover occurs before the time cap because the local displacement/depth or
+linear flow ratio reaches the 5% threshold. Both stages take steps, and the
+wave subsequently reaches the coastal gauge and floods the initially dry
+beach. The recorded maximum front is at x = 190.600 km. Run-up measures the
+highest wetted cell-center bed elevation; inundation uses the cell edge, so
+the two outputs have slightly different spatial offsets on the 1:400 slope.
+They are cell-resolved estimates at 50 m spacing and a 1 cm reporting
+threshold, not calibrated coastal predictions.
+
+**Recorded energy and volume accounting.** Energy totals refer to the selected
+1000 m cross-section width. The final values come from the last CSV record
+at 3300 s:
+
+| Quantity | Saved result |
+| --- | --- |
+| Initial mechanical energy | 1.7786 × 10¹² J |
+| Mechanical energy remaining in the domain | 7.8395 × 10¹¹ J |
+| Net outward boundary energy transport | 7.0106 × 10¹⁰ J |
+| Manning friction loss | 0 J |
+| Unresolved/numerical energy residual | 9.2457 × 10¹¹ J (51.98% of initial energy) |
+| Volume-balance residual | -1.22 × 10⁻⁴ m³ |
+
+The volume-balance residual is small relative to the initial water volume of
+about 1.5405 × 10¹¹ m³. This is the residual after accounting for boundary
+transport; the total water volume itself changes through the open boundary.
+The energy residual is substantial. It includes numerical smoothing,
+unresolved bore dissipation, and the other diagnostic approximations described
+in [Energy and units](#energy-and-units). This run does not separate their
+contributions, so the residual cannot be assigned to physical heating or
+bottom friction. Friction is disabled. Most of the reported energy residual
+accumulates after handover; its value at handover is about 2.88 × 10¹⁰ J.
+The large final residual limits quantitative interpretation of this coarse-grid
+example, even though the accounting records where energy is represented as
+remaining, transported, or unresolved. Agreement with this saved run demonstrates
+reproducibility, not energy accuracy or converged coastal predictions.
+
+The earlier 100 m run gives 19.38 m run-up, 7800 m inundation, and a 65.17%
+energy residual. Refining to 50 m reduces the residual but changes run-up and
+inundation by about 36%. These two runs therefore demonstrate substantial
+grid sensitivity rather than grid-independent coastal accuracy. The saved
+example uses the finer result with this limitation retained.
+
+**Playback and history interpretation.** The shoreline animation should show
+the shoreward pulse reaching the beach and wetting land to the right of the
+initial shoreline. The energy animation should show the disturbance moving
+from the offshore basin toward the shelf and coast. At the final time, the CSV
+still reports a wet front 10.6 km inland. The energy histories record decreasing
+in-domain energy and increasing unresolved/numerical residual over the complete
+run. Expand **Coastal gauge & energy accounting** to see those histories and
+the purple handover marker at 26.45 min. At that marker, the saved record has
+a coastal elevation of zero, volume near its initial value, and energy of
+about 1.7499 × 10¹² J. These recorded quantities do not establish the accuracy
+of the later evolution.
+
+The saved evidence is included alongside the input:
+
+- [50 m app metrics and summary](examples/deep_basin_gentle_beach-text-50dx.md).
+- [50 m every-step result history](examples/deep_basin_gentle_beach-history-50dx.csv),
+  containing 14533 records including the initial state. `solver_phase` changes
+  from 0 (CTCS) to 1 (nonlinear) at handover.
+- Earlier 100 m comparison: [app summary](examples/deep_basin_gentle_beach-text.md)
+  and [result history](examples/deep_basin_gentle_beach-history.csv).
+
+These are results from Benjamin's local application run; no additional run
+was made when documenting them. The example complements the notebook's
+analytical comparisons and idealized beach benchmark.
 
 Choosing the bathymetry dropdown instead changes only the nodes. Set the domain
 to **200 km** and use the settings above to reproduce the saved scenario;
@@ -680,8 +769,8 @@ The Ritter front lag is a limitation observed in that problem, not proof that
 every coastal prediction underestimates inundation. The still-water result
 supports balance to roundoff for the tested state, without establishing moving
 beach accuracy. The full coastal application does not need its own analytical
-solution, but its documented working example is still pending. The first three
-checks establish neither handover accuracy nor moving-beach run-up accuracy;
+solution; the deep-basin working example above records its reproducible outputs
+and limitations. The first three checks establish neither handover accuracy nor moving-beach run-up accuracy;
 Test 4 adds the limited run-up evidence described above.
 
 Test 4 is a focused run-up reference check. Its reference is
@@ -739,6 +828,8 @@ what this stated model predicts, not a calibrated real-coast forecast.
 - `environment.yml`: dedicated Conda environment with Python and dependencies.
 - `requirements.txt`: application and notebook package version bounds.
 - `AI_USE.md`: development attribution and verification status.
+- `examples/`: saved scenario inputs, plus the deep-basin app summary and
+  every-step CSV history used for the documented working example.
 
 References:
 

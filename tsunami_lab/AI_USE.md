@@ -49,8 +49,14 @@ The analytical tests provide evidence for the individual solver paths under
 the stated conditions. They do not establish exact coastal run-up, handover
 accuracy, or a calibrated prediction for a real coastline. Thin-front lag in
 the Ritter test remains a documented limitation. The synthetic Deep basin and
-gentle beach preset and its 200 km JSON scenario were drafted by Codex; measured
-results for that full coastal example have not yet been recorded in the project.
+gentle beach preset and its 200 km JSON scenario were drafted by Codex.
+Benjamin ran the full coastal example at 100 m and 50 m spacing and saved
+the app summaries and CSV histories. Codex read those files and documented
+the measured outputs, solver stages, and energy-budget limitations in the README.
+At Benjamin's request, the saved example now uses 50 m spacing. Its energy
+residual remains 51.98%, and the two grids give substantially different run-up
+and inundation, so these results are described as grid-dependent estimates.
+No higher-order solver update was added and no simulation was run by Codex.
 
 Codex also researched and drafted the amplitude and source-width help cards,
 including historical source-scale references and the distinction between
