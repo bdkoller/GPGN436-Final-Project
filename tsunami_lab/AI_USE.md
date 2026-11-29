@@ -2,9 +2,8 @@
 
 Benjamin Koller used OpenAI Codex to read the supplied class notes and assignment,
 discuss modeling scope, and draft the numerical model, Panel interface,
-documentation, example scenarios, and an earlier verification-notebook draft.
+documentation, and example scenarios.
 The selected model is a one-dimensional depth-averaged tsunami cross-section.
-Benjamin reports no Claude assistance.
 
 The implementation uses NumPy rather than an existing specialized tsunami
 simulator. Codex drafted the variable-depth CTCS update, Taylor start, discharge
@@ -24,32 +23,9 @@ The numerical tables and interpretations describe that student-run evidence.
 
 Codex reviewed the selected notebook and revised its direct import, comment
 formatting, model-default reference, CFL/error explanations, limitations, plot
-labels, and dry-land mask. Benjamin reran Tests 1-3 and saved their refreshed
-outputs. Those existing benchmark inputs and solver calculations are unchanged.
-Codex did not execute the notebook, application, tests, browser checks, or
+labels, and dry-land mask. Those existing benchmark inputs and solver calculations are unchanged.
+Codex did not generate or execute the notebook, application, tests, browser checks, or
 installation checks.
-
-At Benjamin's request, Codex added Test 4 in the same notebook style: a
-nonbreaking plane-beach run-up check using the Synolakis asymptotic maximum
-reference, nonlinear grid refinement, and one finest-grid staged comparison.
-Codex consulted the original study, NOAA benchmark description, and the
-University of Delaware benchmark report cited in the README. The setup ties
-source width and flow to the benchmark and documents a small finite-tail
-cutoff, the app's wet-front reporting threshold, and the reference's limits.
-Test 4 calls the existing simulator rather than introducing a separate solver.
-Benjamin extended its spacing list to 10, 5, 2.5, and 1.25 m and reran the
-test after Codex raised the model's cell limit from 6000 to 12000 at his request.
-That limit change leaves the numerical equations and updates unchanged.
-Benjamin saved the refreshed tables and plots. Codex read those outputs and
-updated the interpretation, overall summary, documentation, and presentation notes.
-The finest nonlinear run gives 9.1625 m run-up, 2.98% above the 8.8974 m
-approximate reference. The staged run gives 9.0365 m, 1.56% above it, and
-takes both CTCS and nonlinear steps. The last refinement changes nonlinear
-run-up by 0.2834 m, about 3.2%. The interpretation retains all four grids
-and distinguishes shrinking changes between grids from the nonmonotonic
-agreement with the reference. No grid-independent accuracy is claimed.
-Codex did not execute these calculations or change their inputs during this
-documentation update.
 
 The analytical tests provide evidence for the individual solver paths under
 the stated conditions. They do not establish exact coastal run-up, handover
