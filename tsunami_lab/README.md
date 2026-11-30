@@ -441,7 +441,7 @@ remains connected. Initially filled inland lakes and multiple oceans separated
 by islands are outside this setup. A steep beach can be poorly resolved even
 when the source is well resolved.
 
-Peak metrics and histories use every numerical step. Up to about 241 full
+Peak metrics and histories use every numerical step. Up to about 350 full
 states are retained for animation, at approximately uniform time spacing;
 actual times are displayed. Source width must span at least three cells.
 The grid limit is 12000 cells. Calculations may use up to 2,000,000 time steps

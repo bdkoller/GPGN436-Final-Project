@@ -70,7 +70,7 @@ class Model:
     dry_depth: float = 1e-6
     front_depth: float = 0.01
     gauge_offset: float = 300.0
-    max_frames: int = 241
+    max_frames: int = 350
     solver: str = "hybrid"
     ctcs_duration: float = 2400.0
     linear_tolerance: float = 0.05

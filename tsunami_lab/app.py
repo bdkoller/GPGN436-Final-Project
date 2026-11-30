@@ -987,12 +987,13 @@ class TsunamiLab:
             parameters = dict(payload["parameters"])
             # Older saved scenarios describe the original nonlinear-only model.
             parameters.setdefault("solver", "nonlinear")
+            defaults = Model()
+            parameters["max_frames"] = defaults.max_frames
             model = Model(**parameters)
             nodes = normalize_nodes(payload["nodes"], model.length)
             # Check source placement before replacing the current editor setup.
             x, bed = grid(model, nodes)
             initial_state(model, nodes, x, bed)
-            defaults = Model()
             editable = set(self.w)
             for key, value in asdict(model).items():
                 if key not in editable and value != getattr(defaults, key):
