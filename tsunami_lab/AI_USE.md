@@ -87,6 +87,19 @@ source breadth and the cross-section width used to scale energy and volume.
 Those comparisons describe displacement scales rather than reproducing the
 historical events.
 
+On November 30, 2026, Codex added **CTCS propagation only** at Benjamin's request.
+It reuses the Module 06 wave update for the requested duration, without invoking
+the nonlinear update. Piecewise linear bathymetry and rectangular energy sums
+retain the Module 07/08 connections; new offshore water-transport histories use
+the Module 08 trapezoidal rule. CTCS-only energy and current use fixed initial
+depth. The interface distinguishes nearshore measurements from flooding,
+reports run-up and inundation as not calculated, flags the linearity guideline,
+and retains partial results if a trial would dry an initially wet cell. The
+existing staged default and nonlinear method remain available. No notebook
+cells or saved benchmark outputs were changed. Codex did not run simulations,
+tests, notebook cells, browser checks, or other validation for this addition;
+the saved verification evidence above predates this new selection and diagnostics.
+
 The course notes, instructor's demo, numerical-method sources, bathymetry
 context, and source-scale studies are acknowledged in
 [README.md](README.md#files-and-references). Benjamin remains responsible for

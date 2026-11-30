@@ -12,9 +12,11 @@ your computer; the interface opens in your browser.
 
 The default computation is **CTCS propagation + nonlinear run-up**: a linear
 CTCS wave stage followed by one global handover to nonlinear shallow-water
-evolution. **Nonlinear shallow-water** uses the nonlinear update
-throughout. Both computation options support the existing coastal outputs;
-the nonlinear stage is responsible for moving the shoreline and flooding land.
+evolution. **Nonlinear shallow-water** uses the nonlinear update throughout.
+**CTCS propagation only** uses the class wave stencil throughout, with a fixed
+coastline and no flooding. It reports offshore wave height, arrival, speed,
+current, and water transport. Moving-shoreline run-up and inundation require
+one of the options with nonlinear evolution.
 
 **Current solver:** the nonlinear update uses limited MUSCL reconstruction
 and SSP-RK2 to reduce numerical smoothing. CTCS and the PDEs are unchanged.
@@ -33,6 +35,8 @@ deep-basin example at 50 m and 25 m. These results support the tested cases,
 not arbitrary coastline accuracy or a global second-order convergence claim.
 The deep-basin application results are documented
 under [Examples and expected behavior](#examples-and-expected-behavior).
+The saved runs predate the addition of the CTCS-only dropdown option and its
+new gauge diagnostics. This addition has not been run or verified by Codex.
 
 ## Install and launch
 
@@ -117,7 +121,7 @@ The solver can switch earlier when the wave reaches coastal guard cells or a
 local displacement/flow ratio reaches 5%. The full water-depth and discharge
 arrays then continue on the same grid with the nonlinear solver. This is a
 single change of method over the whole domain; CTCS does not continue offshore
-after the handover. The stage-limit control is disabled in nonlinear-only mode.
+after the handover. The stage-limit control is enabled only for this staged mode.
 
 The stage limit and automatic triggers are conservative selection heuristics,
 not guarantees of physical accuracy. If the initial state already needs
@@ -126,6 +130,38 @@ interface reports that nonlinear evolution starts at t = 0. It does not silently
 lower the source amplitude, turn off friction, or claim CTCS steps were taken.
 If the simulation ends before a trigger, the interval can remain entirely in
 CTCS. The completed summary always reports which steps actually ran.
+
+In **CTCS propagation only**, the same class stencil runs for the requested
+**Simulation duration**, without a nonlinear handover. The initial coastline
+is fixed and reflecting; initially dry land stays dry. Set **Manning n = 0**;
+the app rejects friction in this mode rather than silently ignoring it.
+The wet-front control is unused and disabled. A wave exceeding the 5% local
+displacement/flow guideline is flagged, but the calculation continues as a
+linear-model extrapolation. If a trial would empty an initially wet cell or
+become nonfinite, it is rejected and the accepted portion remains available
+for playback and CSV download. The summary states the actual duration and
+reason for stopping; it does not present a partial run as complete.
+
+The CTCS-only results show the gauge's maximum crest, minimum surface,
+crest-to-trough range over the entire record, arrival time, local long-wave
+speed sqrt(gH), and peak current magnitude |q/H|. These are measured offshore
+at a stated positive initial depth, not at a moving shoreline. CTCS-only targets
+**1.5 km offshore**, snapped to the nearest initially wet cell. With no coast,
+that distance is measured from the right domain end. The adjustable gauge-distance
+control is shown only for the other methods, whose settings are unchanged.
+Arrival is the first |eta| reaching
+max(10^-9 m, 1% of the absolute source amplitude), so small waves can register.
+
+**Cumulative shoreward water transport** is W integral(max(q, 0) dt) at that
+gauge over all accepted time steps, using the **Module 08 trapezoidal rule**.
+It appears in the results and a time-history plot. This is water crossing an
+offshore section, not flooded-land volume or water retained on land. Repeated
+crossings after reflection count again. Wave speed describes propagation;
+current describes water motion. Neither predicts flood-front speed.
+Run-up and inundation explicitly show **Not calculated** in CTCS-only mode;
+their CSV histories contain NaN and their summary values are None, not zero.
+The additional CSV columns are `coastal_velocity_m_s`,
+`coastal_discharge_m3_s` (Wq), and `shoreward_volume_m3`.
 
 Numeric sidebar controls use sliders with editable values for precise entry.
 Drag a handle and release it to update the preview, or type a value and press
@@ -173,7 +209,7 @@ vertical ranges.
    but have no run-up result.
    The initial ocean extends from the left boundary to the first shoreline.
    Dips behind that shoreline start dry even below sea level; water can enter
-   them by flowing over the coastal barrier during the simulation.
+   them by flowing over the coastal barrier when nonlinear evolution is used.
 4. Choose **Place source** and click above submerged bed. Only the click's x
    coordinate is used: the star is a water-surface source, without a source-depth
    parameter. Its amplitude is in metres and its shape is a spatial initial
@@ -215,9 +251,9 @@ Modules 04 through 09. The main connections are:
 
 | Course material | Application |
 | --- | --- |
-| Module 06, hyperbolic PDEs | Three-level CTCS wave stencil, initial conditions, boundaries, and CFL stability in the default computation |
+| Module 06, hyperbolic PDEs | Three-level CTCS wave stencil, initial conditions, boundaries, and CFL stability in the staged and CTCS-only computations |
 | Module 07, interpolation | Piecewise linear interpolation of the seafloor |
-| Module 08, numerical integration | Cell sums for volume and mechanical energy |
+| Module 08, numerical integration | Rectangular cell sums for volume and energy; trapezoidal time integration of shoreward gauge flow |
 | Modules 04 and 05 | Background on PDE classification, boundary conditions, and explicit versus implicit updates; no elliptic or heat-diffusion equation is added to the tsunami model |
 
 ### Governing equations
@@ -253,9 +289,10 @@ Keeping h0 inside the spatial derivative matters when the depth varies.
 
 ### Default computation: CTCS, then nonlinear evolution
 
-`Model()` defaults to `solver="hybrid"`; `solver="nonlinear"` selects the original
-nonlinear-only calculation. Both use `simulate` in `simulation.py`, independently
-of the UI. The hybrid first stage adapts the Module 06 centered-in-time,
+`Model()` defaults to `solver="hybrid"`; `solver="nonlinear"` selects the
+nonlinear-only calculation and `solver="ctcs"` selects CTCS propagation only.
+All use `simulate` in `simulation.py`, independently of the UI. The shared CTCS
+update adapts the Module 06 centered-in-time,
 centered-in-space update to the variable-depth long-wave equation, with
 H = h0 fixed on the initial connected ocean:
 
@@ -308,6 +345,16 @@ preexisting water on dry land, an unsuitable ocean region, or an already
 nonlinear initial disturbance selects nonlinear evolution immediately, with a
 recorded reason and zero CTCS steps. The constant-time class stencil is not
 being extended to solve dry cells or nonlinear bores.
+
+For `solver="ctcs"`, equal time steps fit the full `duration`; `ctcs_duration`
+is ignored. There is no coastal guard or automatic nonlinear handover.
+The 5% guideline records the first warning time, while loss of positive depth
+stops before accepting that trial. This makes reflection at the fixed coast
+visible, without claiming that it reproduces a moving shoreline or large-wave
+inundation. Its energy uses the linear expression
+rho W dx (q²/H + g eta²)/2 on the initial ocean cells, with the existing linear
+boundary-energy flux. No nonlinear flux, limiter, Runge-Kutta update, or friction
+step runs in this option. Interpolation and integration use Modules 07 and 08.
 
 The hybrid result is not established to be globally second order simply because
 CTCS and the smooth, fully wet MUSCL/RK2 update are formally second order.
@@ -892,7 +939,9 @@ The staged approximation also depends on the handover duration and heuristic
 triggers. Some setups legitimately start nonlinear evolution immediately; these
 do not demonstrate use of CTCS. Use actual stage counts when presenting class
 method evidence. CTCS numerical dispersion is distinct from physical frequency
-dispersion, which is absent from both modes.
+dispersion, which is absent from all three modes. CTCS-only additionally retains
+a fixed coastline and becomes a flagged linear extrapolation beyond its
+small-disturbance guideline; its offshore transport cannot establish flooding.
 
 This is an educational cross-section experiment. It does not resolve vertical
 motion, overturning breakers, real earthquake generation, frequency dispersion,

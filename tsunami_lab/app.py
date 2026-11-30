@@ -23,7 +23,8 @@ from bokeh.transform import transform
 
 from simulation import (
     BOUNDARIES, DIRECTIONS, PRESETS, SOLVERS, WAVELETS, Model, SimulationCancelled,
-    ctcs_handover_reason, ctcs_time_step, energy_components, grid, initial_state, normalize_nodes, preset_nodes,
+    ctcs_handover_reason, ctcs_only_setup_reason, ctcs_time_step, energy_components,
+    grid, initial_state, normalize_nodes, observation_index, preset_nodes,
     shoreline_to_right, simulate, still_water_depth, wavelet_shape,
 )
 
@@ -198,6 +199,8 @@ def styled_plot(title, height, **kwargs):
 def format_value(value, unit="m"):
     if value is None or not np.isfinite(value):
         return "—"
+    if 0 < abs(value) < 0.01:
+        return f"{value:.3g} {unit}"
     return f"{value:.3g} J" if unit == "J" else f"{value:,.2f} {unit}"
 
 
@@ -282,6 +285,7 @@ class TsunamiLab:
         self.metrics = pn.pane.HTML("", min_height=120, stylesheets=[LAB_CSS], **stretch)
         self.summary = pn.pane.Markdown("", **stretch)
         self.energy_caption = pn.pane.Markdown("", **stretch)
+        self.shore_caption = pn.pane.Markdown("", styles={"color": "#4c6475", "font-size": "14px"}, **stretch)
         self.player = pn.widgets.Player(name="Simulation playback", start=0, end=1, value=0,
             interval=60, loop_policy="once", disabled=True, height=120, min_height=120,
             margin=(5, 10, 12, 0), **stretch)
@@ -384,6 +388,14 @@ class TsunamiLab:
         self.gauge_plot.line("time", "eta", source=self.trace_data, line_width=2.2, color=TEAL)
         self.gauge_cursor = Span(location=0, dimension="height", line_color=GOLD, line_width=2)
         self.gauge_plot.add_layout(self.gauge_cursor)
+        self.transport_data = ColumnDataSource(dict(time=[], volume=[]))
+        self.transport_plot = styled_plot("Cumulative shoreward water transport at the gauge", 230,
+            x_range=Range1d(0, 25), y_range=Range1d(0, 1),
+            x_axis_label="Elapsed time (min)", y_axis_label="Water passing toward shore (m³)")
+        self.transport_plot.line("time", "volume", source=self.transport_data, line_width=2.2, color=NAVY)
+        self.transport_plot.yaxis.formatter = NumeralTickFormatter(format="0.0a")
+        self.transport_cursor = Span(location=0, dimension="height", line_color=GOLD, line_width=2)
+        self.transport_plot.add_layout(self.transport_cursor)
         self.budget_plot = styled_plot("Energy accounting", 260,
             x_range=Range1d(0, 25), y_range=Range1d(0, 1),
             x_axis_label="Elapsed time (min)", y_axis_label="Energy (J)")
@@ -474,6 +486,7 @@ class TsunamiLab:
         self.summary.object = ""
         self.timestamp.object = "Configuration ready · run to calculate and animate both panels."
         self.trace_data.data = dict(time=[], eta=[])
+        self.transport_data.data = dict(time=[], volume=[])
         self.budget_data.data = dict(time=[], remaining=[], escaped=[], friction=[], residual=[])
         self._history_ranges()
         self.envelope_data.data = dict(x=[], z=[])
@@ -484,8 +497,9 @@ class TsunamiLab:
 
     def _history_ranges(self):
         """Keep empty histories drawable, then fit the completed histories."""
-        for plot in (self.gauge_plot, self.budget_plot):
-            plot.x_range.start, plot.x_range.end = 0., self.w["duration"].value
+        end = self.result.summary["completed_duration_s"] / 60 if self.result is not None else self.w["duration"].value
+        for plot in (self.gauge_plot, self.budget_plot, self.transport_plot):
+            plot.x_range.start, plot.x_range.end = 0., max(end, 1e-6)
         amplitude = max(abs(self.w["amplitude"].value), .1)
         gauge_values = np.asarray(self.trace_data.data["eta"], dtype=float)
         budget_values = np.concatenate([
@@ -495,6 +509,7 @@ class TsunamiLab:
         for plot, values, fallback in (
             (self.gauge_plot, gauge_values, (-amplitude, amplitude)),
             (self.budget_plot, budget_values, (0., 1.)),
+            (self.transport_plot, np.asarray(self.transport_data.data["volume"], dtype=float), (0., 1.)),
         ):
             finite = values[np.isfinite(values)]
             low, high = (min(0., float(finite.min())), max(0., float(finite.max()))) if finite.size else fallback
@@ -505,12 +520,22 @@ class TsunamiLab:
 
     def _metrics(self):
         s = self.result.summary if self.result is not None else {}
+        ctcs_only = (self.result.model.solver if self.result is not None else self.w["solver"].value) == "ctcs"
         entries = [
             ("Peak coastal crest", format_value(s.get("max_coastal_crest_m")), "At the offshore gauge"),
-            ("Maximum run-up", format_value(s.get("max_runup_m")), "Wetted land elevation above sea level"),
-            ("Maximum inundation", format_value(s.get("max_inundation_m")), "Landward distance from the initial shore"),
+            ("Maximum run-up", "Not calculated" if ctcs_only else format_value(s.get("max_runup_m")),
+                "Fixed coastline in CTCS-only mode" if ctcs_only else "Wetted land elevation above sea level"),
+            ("Maximum inundation", "Not calculated" if ctcs_only else format_value(s.get("max_inundation_m")),
+                "Land stays dry in CTCS-only mode" if ctcs_only else "Landward distance from the initial shore"),
             ("Initial wave energy", format_value(s.get("initial_energy_j"), "J"), "For the selected cross-section width"),
         ]
+        if ctcs_only:
+            entries += [
+                ("Nearshore wave height", format_value(s.get("coastal_wave_height_m")), "Recorded crest-to-trough range at the gauge"),
+                ("Local wave speed", format_value(s.get("coastal_wave_speed_m_s"), "m/s"), "√(gH) at the gauge; not flood-front speed"),
+                ("Peak nearshore current", format_value(s.get("max_coastal_current_m_s"), "m/s"), "Largest |q/H| at the gauge"),
+                ("Shoreward water transport", format_value(s.get("shoreward_volume_m3"), "m³"), "Water passing the gauge; not flooded volume"),
+            ]
         self.metrics.object = '<div class="lab-kpis">' + "".join(
             f'<div class="lab-kpi"><span>{label}</span><strong>{value}</strong><small>{detail}</small></div>'
             for label, value, detail in entries) + "</div>"
@@ -542,11 +567,29 @@ class TsunamiLab:
         if self.busy or self.syncing:
             return
         hybrid = self.w["solver"].value == "hybrid"
+        ctcs_only = self.w["solver"].value == "ctcs"
         self.w["ctcs_duration"].disabled = not hybrid
-        self.solver_info.object = (
-            "CTCS first, then a single handover of the complete water level and flow to the nonlinear solver. "
-            "The stage limit is a maximum; coastal or linearity checks can switch earlier."
-            if hybrid else "The nonlinear shallow-water solver calculates propagation, run-up, and flooding throughout.")
+        self.w["front_depth"].disabled = ctcs_only
+        self.w["gauge_offset"].visible = not ctcs_only
+        if ctcs_only:
+            self.solver_info.object = (
+                "Class Module 06 CTCS throughout, with a fixed reflecting coastline and no nonlinear handover. "
+                "Reports offshore wave height, speed, current, and water transport; run-up and inundation are not calculated. "
+                "The observation point is 1.5 km offshore, snapped to the nearest initially wet cell. "
+                "The 5% linearity guideline is flagged; drying stops the run and retains earlier results. Requires Manning n = 0.")
+        elif hybrid:
+            self.solver_info.object = (
+                "CTCS first, then a single handover of the complete water level and flow to the nonlinear solver. "
+                "The stage limit is a maximum; coastal or linearity checks can switch earlier.")
+        else:
+            self.solver_info.object = "The nonlinear shallow-water solver calculates propagation, run-up, and flooding throughout."
+        self.shore_plot.title.text = "Nearshore waves · fixed coastline" if ctcs_only else "Shoreline run-up"
+        self.shore_caption.object = (
+            "CTCS-only: the initial coastline stays fixed and land stays dry. Run-up and inundation are not calculated. "
+            "The offshore gauge measures the incoming and reflected wave; its water transport is not a flooded-land volume. "
+            if ctcs_only else "Gold dot: reported wet front. Inland dips start dry, including below sea level. "
+        ) + ("The view includes the offshore approach and the full profile to the right domain boundary. "
+            "Dashed vertical line: initial shore. Dotted envelope: maximum surface over the recorded interval.")
         self._clear_result()
         self.progress.visible = self.progress_text.visible = False
         self.grid_details.object = ""
@@ -591,14 +634,25 @@ class TsunamiLab:
             actual_dt = min(m.dt, dt_limit) if m.adaptive else m.dt
             start_reason = None
             timing = "Nonlinear CFL uses |u| + √(gh); the limit changes during the run."
-            if hybrid:
+            if hybrid or ctcs_only:
                 reference = still_water_depth(self.nodes, x, bed, m.dry_depth)
                 ocean_shore = shoreline_to_right(self.nodes, float(self.nodes[0, 0])) is not None
-                start_reason = ctcs_handover_reason(m, h, q, reference, ocean_shore)
-                if start_reason is None:
+                if ctcs_only:
+                    setup_reason = ctcs_only_setup_reason(m, h, q, reference)
+                    if setup_reason is not None:
+                        raise ValueError(setup_reason)
+                start_reason = ctcs_handover_reason(m, h, q, reference, ocean_shore and not ctcs_only)
+                if ctcs_only or start_reason is None:
                     actual_dt, _, dt_limit = ctcs_time_step(m, reference)
-                    timing = (f"CTCS uses constant Δt and √(gH), for at most **{min(m.ctcs_duration, m.duration) / 60:g} min**. "
-                        "After handover, nonlinear CFL uses |u| + √(gh).")
+                    if ctcs_only:
+                        timing = (f"CTCS uses constant Δt and √(gH) for the requested **{m.duration / 60:g} min**, "
+                            "unless a wet cell would dry. The CTCS stage-limit control is unused. "
+                            "The 5% linearity guideline triggers a warning, not a solver change.")
+                        if start_reason is not None:
+                            timing += f" **Outside the linearity guideline at t = 0:** {start_reason}"
+                    else:
+                        timing = (f"CTCS uses constant Δt and √(gH), for at most **{min(m.ctcs_duration, m.duration) / 60:g} min**. "
+                            "After handover, nonlinear CFL uses |u| + √(gh).")
                 else:
                     timing = f"**CTCS will be skipped:** {start_reason} The nonlinear solver starts at t = 0."
             self.grid_details.object = (f"**{m.cells:,} cells** · actual Δx **{m.actual_dx:.3g} m**\n\n"
@@ -606,16 +660,20 @@ class TsunamiLab:
                 f"{timing}")
             if not m.adaptive and m.dt > dt_limit:
                 raise ValueError(f"Fixed Δt exceeds the initial CFL limit of {dt_limit:.4g} s.")
-            if coast is not None:
-                wet = np.flatnonzero((x < coast) & (bed < -m.dry_depth))
-                if len(wet):
-                    gauge = int(wet[np.argmin(abs(x[wet] - (coast - m.gauge_offset)))])
-                    self.gauge_data.data = dict(x=[x[gauge] / 1000], z=[0.])
-                    route = (x >= m.source_x) & (x <= x[gauge]) & (bed < -m.dry_depth)
-                    travel = np.sum(m.actual_dx / np.sqrt(m.gravity * -bed[route]))
+            reference = still_water_depth(self.nodes, x, bed, m.dry_depth)
+            gauge = observation_index(m, x, reference, coast)
+            if gauge is not None:
+                self.gauge_data.data = dict(x=[x[gauge] / 1000], z=[0.])
+                if x[gauge] >= m.source_x:
+                    route = (x >= m.source_x) & (x <= x[gauge]) & (reference > m.dry_depth)
+                    travel = np.sum(m.actual_dx / np.sqrt(m.gravity * reference[route]))
                     self.grid_details.object += f"\n\nLong-wave travel estimate to gauge: **{travel / 60:.1f} min**."
             message = "Ready. Edit the profile or source, then run the simulation."
-            if coast is None:
+            if ctcs_only:
+                message = "Ready for CTCS-only propagation. Nearshore measurements do not predict flooding."
+                if start_reason is not None:
+                    message += " The initial wave exceeds the linearity guideline; results will be flagged."
+            elif coast is None:
                 message = "Ready for propagation. Add a beach crossing z = 0 to calculate right-hand shoreline run-up."
             if hybrid and start_reason is not None:
                 message += f" CTCS is skipped for this setup: {start_reason}"
@@ -793,12 +851,13 @@ class TsunamiLab:
         for widget in list(self.w.values()) + [self.mode, self.preset, self.load_preset, self.reset, self.save_scenario, self.open_scenario]:
             widget.disabled = busy
         self.w["ctcs_duration"].disabled = busy or self.w["solver"].value != "hybrid"
+        self.w["front_depth"].disabled = busy or self.w["solver"].value == "ctcs"
         self.undo.disabled = busy or not self.undo_stack
         self.node_select.disabled = self.node_z.disabled = self.apply_node.disabled = busy
         self._fill_node_editor()
         self.run.disabled = busy
         self.cancel.disabled = not busy
-        self.player.disabled = busy or self.result is None
+        self.player.disabled = busy or self.result is None or len(self.result.times) < 2
         if busy:
             self.editor.toolbar.active_drag = None
         else:
@@ -821,7 +880,9 @@ class TsunamiLab:
         self.progress.value = 0
         self.progress.visible = self.progress_text.visible = True
         self.progress_text.object = "**Preparing calculation · 0%**"
-        self.status.object, self.status.alert_type = "Calculating wave propagation, shoreline motion, and energy…", "info"
+        self.status.object = ("Calculating CTCS wave propagation, offshore measurements, and energy…"
+            if model.solver == "ctcs" else "Calculating wave propagation, shoreline motion, and energy…")
+        self.status.alert_type = "info"
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.future = self.executor.submit(simulate, model, nodes,
             lambda percent, phase: self.updates.put((percent, phase)), self.cancel_event.is_set)
@@ -841,9 +902,10 @@ class TsunamiLab:
         try:
             self.result = self.future.result()
             r = self.result
-            self.player.end, self.player.value = len(r.times) - 1, 0
+            self.player.end, self.player.value = max(1, len(r.times) - 1), 0
             hist = r.history
             self.trace_data.data = dict(time=hist["time_s"] / 60, eta=hist["coastal_eta_m"])
+            self.transport_data.data = dict(time=hist["time_s"] / 60, volume=hist["shoreward_volume_m3"])
             self.budget_data.data = dict(time=hist["time_s"] / 60, remaining=hist["remaining_j"], escaped=hist["boundary_out_j"],
                 friction=hist["friction_loss_j"], residual=hist["residual_j"])
             self._history_ranges()
@@ -851,27 +913,40 @@ class TsunamiLab:
                 for span in self.handover_spans:
                     span.location = r.summary["handover_time_s"] / 60
                     span.visible = True
+            visible_water = (r.maximum_depth > r.model.dry_depth if r.model.solver == "ctcs" else
+                r.maximum_depth >= r.model.front_depth)
             self.envelope_data.data = dict(x=r.x / 1000,
-                z=np.where(r.maximum_depth >= r.model.front_depth, r.maximum_depth + r.bed, np.nan))
+                z=np.where(visible_water, r.maximum_depth + r.bed, np.nan))
             self._metrics()
             self._shore_view(r.shoreline, r.model.length)
             self._set_energy_scale()
             self._render()
             self.save_results.disabled = False
             elapsed = perf_counter() - self.started_at
-            self.progress.value = 100
-            self.progress_text.object = f"**Complete · {elapsed:.2f} s calculation time**"
+            stopped = r.summary["stopped_early"]
+            self.progress.value = min(100, int(100 * r.summary["completed_duration_s"] / r.model.duration))
+            self.progress_text.object = (f"**Partial result · {elapsed:.2f} s calculation time**" if stopped else
+                f"**Complete · {elapsed:.2f} s calculation time**")
             message = "Calculation complete. Use the player to animate the shoreline and energy together."
-            if r.model.solver == "hybrid":
+            if r.model.solver == "ctcs":
+                message = "CTCS calculation complete. The coastline stayed fixed; run-up and inundation were not calculated."
+                if stopped:
+                    message = (f"CTCS stopped at {r.summary['completed_duration_s'] / 60:.3g} of "
+                        f"{r.model.duration / 60:g} min. {r.summary['stop_reason']} Earlier results remain available.")
+                if r.summary["linearity_warning"] is not None:
+                    message += (f" The linearity guideline was exceeded at {r.summary['linearity_warning_time_s'] / 60:.3g} min; "
+                        "later values are linear-model extrapolations.")
+            elif r.model.solver == "hybrid":
                 if r.summary["ctcs_steps"] == 0:
                     message += " CTCS was skipped; nonlinear evolution was used from the start."
                 elif r.summary["handover_time_s"] is not None:
                     message += f" CTCS handed over at {r.summary['handover_time_s'] / 60:.3g} min."
                 else:
                     message += " The interval ended during CTCS; the handover triggers were not reached."
-            if r.shoreline is not None and r.summary["arrival_time_s"] is None:
-                message += " No threshold arrival was recorded at the coastal gauge; try a longer duration."
-            self.status.object, self.status.alert_type = message, "success"
+            if r.gauge_index is not None and r.summary["arrival_time_s"] is None:
+                message += " No threshold arrival was recorded at the gauge in the accepted interval."
+            warned = stopped or r.summary["linearity_warning"] is not None
+            self.status.object, self.status.alert_type = message, "warning" if warned else "success"
             self._result_summary()
         except SimulationCancelled:
             self.status.object, self.status.alert_type = "Calculation cancelled. Adjust the setup or run again.", "info"
@@ -890,7 +965,7 @@ class TsunamiLab:
         r = self.result
         k, p = energy_components(r.depth, r.discharge, r.bed, r.model.density,
             r.model.gravity, r.model.width, r.model.actual_dx, r.model.dry_depth,
-            reference_depth=r.reference_depth)
+            reference_depth=r.reference_depth, linear=r.model.solver == "ctcs")
         values = k if self.energy_view.value == "Kinetic energy" else p if self.energy_view.value == "Potential energy" else k + p
         self.mapper.low = min(0., float(np.min(values)))
         self.mapper.high = max(float(np.max(values)), 1e-12)
@@ -900,15 +975,18 @@ class TsunamiLab:
         if self.result is None:
             return
         r = self.result
+        ctcs_only = r.model.solver == "ctcs"
         i = min(self.player.value, len(r.times) - 1)
         h, q = r.depth[i], r.discharge[i]
-        surface = np.where(h >= r.model.front_depth, h + r.bed, np.nan)
+        visible_water = h > r.model.dry_depth if ctcs_only else h >= r.model.front_depth
+        surface = np.where(visible_water, h + r.bed, np.nan)
         self.current_water.data = water_columns(r.x, r.bed, surface, r.model.length)
         k, p = energy_components(h, q, r.bed, r.model.density, r.model.gravity,
             r.model.width, r.model.actual_dx, r.model.dry_depth,
-            reference_depth=r.reference_depth)
+            reference_depth=r.reference_depth, linear=ctcs_only)
         energy = k if self.energy_view.value == "Kinetic energy" else p if self.energy_view.value == "Potential energy" else k + p
-        velocity = np.divide(q, h, out=np.zeros_like(q), where=h > r.model.dry_depth)
+        velocity_depth = r.reference_depth if ctcs_only else h
+        velocity = np.divide(q, velocity_depth, out=np.zeros_like(q), where=velocity_depth > r.model.dry_depth)
         self.columns.data = dict(left=(r.x - r.model.actual_dx / 2) / 1000,
             right=(r.x + r.model.actual_dx / 2) / 1000, x=r.x / 1000,
             bottom=r.bed, top=np.where(h > r.model.dry_depth, h + r.bed, r.bed), energy=energy, velocity=velocity)
@@ -916,11 +994,17 @@ class TsunamiLab:
         front = r.history["front_x_m"][j]
         if np.isfinite(front):
             self.front_data.data = dict(x=[front / 1000], z=[float(np.interp(front, r.nodes[:, 0], r.nodes[:, 1]))])
-        self.gauge_cursor.location = self.budget_cursor.location = r.times[i] / 60
+        else:
+            self.front_data.data = dict(x=[], z=[])
+        self.gauge_cursor.location = self.budget_cursor.location = self.transport_cursor.location = r.times[i] / 60
         gauge_eta = r.history["coastal_eta_m"][j]
         self.timestamp.object = (f"**Elapsed {r.times[i] / 60:.2f} min** · frame {i + 1} / {len(r.times)} · "
-            f"coastal surface {format_value(gauge_eta)} · "
-            f"instantaneous run-up {format_value(r.history['runup_m'][j])}")
+            f"gauge surface {format_value(gauge_eta)} · ")
+        if ctcs_only:
+            self.timestamp.object += (f"gauge current {format_value(r.history['coastal_velocity_m_s'][j], 'm/s')} · "
+                "run-up and inundation: not calculated")
+        else:
+            self.timestamp.object += f"instantaneous run-up {format_value(r.history['runup_m'][j])}"
         phase = "CTCS propagation (fixed wet cells)" if r.history["solver_phase"][j] == 0 else "Nonlinear propagation and run-up"
         self.timestamp.object += f" · **{phase}**"
         self.energy_caption.object = (f"**{self.energy_view.value}** · total in domain **{np.sum(energy):,.3g} J** · "
@@ -932,21 +1016,54 @@ class TsunamiLab:
         if r.model.solver == "hybrid":
             self.energy_caption.object += (" The same mechanical-energy diagnostic is used before and after handover; "
                 "the CTCS stage is a linear approximation, so its energy residual includes that approximation.")
+        elif ctcs_only:
+            self.energy_caption.object += (" CTCS-only energy uses the linear expression ρWΔx(q²/H + gη²)/2 "
+                "on initially wet cells. H is the fixed initial depth. No nonlinear stage or modeled friction is used.")
 
     def _result_summary(self):
         r, s = self.result, self.result.summary
         gauge = "No right-hand shoreline or coastal gauge in this profile."
         if r.gauge_index is not None:
             i = r.gauge_index
-            gauge = (f"Coastal gauge: **x = {r.x[i] / 1000:.3f} km**, initial depth **{-r.bed[i]:.2f} m**, "
-                f"**{r.shoreline - r.x[i]:.1f} m** seaward of the initial shore. ")
+            gauge = f"Offshore gauge: **x = {r.x[i] / 1000:.3f} km**, initial depth **{r.reference_depth[i]:.2f} m**. "
+            if r.shoreline is not None:
+                gauge += f"**{r.shoreline - r.x[i]:.1f} m** seaward of the initial shore. "
+            else:
+                gauge += "There is no shoreline; gauge distance is measured from the right domain boundary. "
             gauge += f"Threshold arrival: **{s['arrival_time_s'] / 60:.2f} min**." if s["arrival_time_s"] is not None else "No threshold arrival."
+            gauge += f" Arrival threshold: |η| ≥ **{s['arrival_threshold_m']:.3g} m**."
         initial = s["initial_energy_j"]
         residual = f"{s['residual_j']:,.3g} J"
         if initial > 1e-12:
             residual += f" ({100 * s['residual_j'] / initial:.2f}% of initial energy)"
         method = "**Computation:** nonlinear shallow-water throughout."
-        if r.model.solver == "hybrid":
+        nearshore = ""
+        if r.model.solver == "ctcs":
+            method = (f"**Computation:** CTCS propagation only · **{s['ctcs_steps']:,} CTCS steps**, "
+                f"**{s['nonlinear_steps']} nonlinear steps** · constant Δt **{s['ctcs_dt_s']:.4g} s**. "
+                "Any coastline stays fixed and reflects waves; land stays dry. "
+                "Run-up and inundation: **not calculated by this method**.")
+            if s["stopped_early"]:
+                method += (f"\n\n**Partial result:** {s['completed_duration_s'] / 60:.4g} of "
+                    f"{r.model.duration / 60:g} requested minutes. {s['stop_reason']}")
+            if s["linearity_warning"] is not None:
+                method += (f"\n\n**Linearity warning at {s['linearity_warning_time_s'] / 60:.4g} min:** "
+                    f"{s['linearity_warning']} Later values are linear-model extrapolations, not reliable nonlinear predictions.")
+            if r.gauge_index is not None:
+                nearshore = (
+                    "**Offshore measurements over the accepted interval:**\n\n"
+                    "| Quantity | Value |\n| --- | --- |\n"
+                    f"| Maximum crest elevation | {format_value(s['max_coastal_crest_m'])} |\n"
+                    f"| Minimum surface elevation | {format_value(s['coastal_trough_m'])} |\n"
+                    f"| Recorded crest-to-trough wave height | {format_value(s['coastal_wave_height_m'])} |\n"
+                    f"| Local long-wave speed √(gH) | {format_value(s['coastal_wave_speed_m_s'], 'm/s')} |\n"
+                    f"| Peak current magnitude | {format_value(s['max_coastal_current_m_s'], 'm/s')} |\n"
+                    f"| Cumulative shoreward water transport | {format_value(s['shoreward_volume_m3'], 'm³')} |\n\n"
+                    "Water transport uses Module 08 trapezoidal integration of W max(q, 0) at the gauge over all accepted steps. "
+                    "It is water crossing this offshore section, not water retained on land. Repeated crossings after reflection count again. "
+                    "Wave height is the full record's maximum minus minimum, which can span different waves. "
+                    "Wave speed describes propagation; current describes water motion. Neither is a flood-front speed.\n\n")
+        elif r.model.solver == "hybrid":
             method = (f"**Computation:** CTCS propagation + nonlinear run-up · **{s['ctcs_steps']:,} CTCS steps** "
                 f"and **{s['nonlinear_steps']:,} nonlinear steps**. ")
             if s["handover_time_s"] is None:
@@ -956,15 +1073,21 @@ class TsunamiLab:
                     "Water depth and discharge were retained on the same grid. The purple dashed history line marks this time.")
             if s["ctcs_dt_s"] is not None:
                 method += f" CTCS Δt was constant at **{s['ctcs_dt_s']:.4g} s**."
+        reporting = ("Run-up and inundation are not calculated. Nearshore measurements use every accepted time step, not just movie frames."
+            if r.model.solver == "ctcs" else
+            f"Run-up and inundation are cell-resolved estimates, with horizontal resolution about **{r.model.actual_dx:.3g} m** "
+            f"and a **{r.model.front_depth:.3g} m** wet-front reporting threshold. Peaks use every time step, not just movie frames.")
+        residual_note = ("The residual measures drift in the linear energy diagnostic and boundary accounting; it is not modeled physical dissipation. "
+            if r.model.solver == "ctcs" else
+            "The residual includes numerical smoothing and unresolved bore dissipation; it is not a measurement of physical heating. ")
         self.summary.object = (
-            f"{gauge}\n\n{method}\n\n**Numerics:** {s['steps']:,} explicit steps · Δx = {s['actual_dx_m']:.4g} m · "
+            f"{gauge}\n\n{method}\n\n{nearshore}**Numerics:** {s['steps']:,} explicit steps · Δx = {s['actual_dx_m']:.4g} m · "
             f"actual Δt range {s['dt_min_s']:.4g}–{s['dt_max_s']:.4g} s.\n\n"
             f"**Energy accounting at the final step:** net outward boundary transport **{s['boundary_out_j']:,.3g} J** · "
             f"Manning friction loss **{s['friction_loss_j']:,.3g} J** · unresolved/numerical residual **{residual}**. "
-            "The residual includes numerical smoothing and unresolved bore dissipation; it is not a measurement of physical heating. "
+            f"{residual_note}"
             f"Volume-balance residual: **{s['mass_balance_m3']:.3g} m³**.\n\n"
-            f"Run-up and inundation are cell-resolved estimates, with horizontal resolution about **{r.model.actual_dx:.3g} m** "
-            f"and a **{r.model.front_depth:.3g} m** wet-front reporting threshold. Peaks use every time step, not just movie frames."
+            f"{reporting}"
         )
 
     def _energy_changed(self, event):
@@ -1074,10 +1197,13 @@ shoaling, reflection, and inundation of initially dry land.
 The default staged solver uses linear CTCS offshore, then hands the complete
 state to nonlinear shallow-water evolution. Handover is global and happens once;
 CTCS does not continue offshore after the switch. Nonlinear-only mode is also available.
+**CTCS propagation only** uses the class wave update throughout, with a fixed
+coastline and dry land. It reports offshore wave measurements and water transport,
+but does not calculate run-up or inundation.
 
 Only water connected to the left offshore edge is filled initially. Land behind
 the first shoreline starts dry, including dips below sea level, and can flood
-when waves overtop the coastal barrier.
+when waves overtop the coastal barrier in a mode with nonlinear evolution.
 
 The star sets **source x**, not depth. Wavelet choices are spatial initial
 surface profiles, with amplitude in metres. Short waves, vertical flow,
@@ -1090,7 +1216,8 @@ and the CFL stability condition. In the small-amplitude limit,
 
 **Module 07:** piecewise linear interpolation between your seafloor nodes.
 
-**Module 08:** rectangular integration of water volume and mechanical energy.
+**Module 08:** rectangular integration of water volume and mechanical energy,
+and trapezoidal integration of shoreward flow through the offshore gauge.
 
 **Default computation:** the Module 06 three-level CTCS update evolves
 ηₜₜ = g ∂ₓ(H ∂ₓη), with fixed initial ocean depth H and a Taylor first step.
@@ -1098,6 +1225,12 @@ It uses a constant CFL-limited Δt. At the stage time limit, the coastal guard,
 or a 5% local displacement/flow threshold, the full h and q state passes to
 nonlinear evolution without restarting the wave or resetting energy/volume budgets.
 Manning friction or an initially unsuitable linear state starts nonlinear evolution immediately.
+
+**CTCS-only option:** the same centered class stencil runs for the requested
+simulation duration, with no stage limit or nonlinear handover. The 5% guideline
+is flagged rather than triggering a method change. A trial that would dry an
+initially wet cell is rejected and earlier results are retained as a partial run.
+Manning friction is unsupported in this option and must be zero.
 
 To let the shoreline move, the nonlinear stage evolves **h** and **q = hu**.
 Limited MUSCL reconstruction, a local Lax-Friedrichs flux, hydrostatic bed
@@ -1113,6 +1246,13 @@ initially dry bed elevation wetted above the reporting threshold. **Inundation**
 is the connected landward wet-front distance. All refer to the first right-hand
 coast downstream of the source. Plot axes use different horizontal/vertical
 scales; the water surface uses its physical elevation without exaggeration.
+
+**CTCS-only measurements:** wave height is the recorded maximum minus minimum
+surface at the offshore gauge. Wave speed is √(gH); current is q/H. Shoreward
+water transport is W ∫ max(q, 0) dt over the accepted interval. Repeated crossings
+count again, so this is not the volume flooding land. With no shoreline, the
+gauge is placed 1.5 km from the right domain boundary. CTCS-only always targets
+1.5 km offshore; the other methods retain the adjustable gauge distance.
 """)
         sidebar = [
             pn.pane.Markdown("## Experiment\nBuild a cross-section, choose a surface disturbance, and follow it to shore."),
@@ -1140,9 +1280,7 @@ scales; the water surface uses its physical elevation without exaggeration.
             self.node_select, pn.Row(self.node_x, self.node_z, sizing_mode="stretch_width"),
             self.apply_node, sizing_mode="stretch_width")), active=[], sizing_mode="stretch_width"),
             title="Seafloor & source", collapsible=False, min_height=490, sizing_mode="stretch_width")
-        shoreline_card = pn.Card(plot_pane(self.shore_plot),
-            pn.pane.Markdown("The view includes the offshore approach and the full profile from the initial shore to the right domain boundary. Inland dips start dry, including below sea level. Dashed vertical line: initial shore. Gold dot: reported wet front. Dotted envelope: maximum surface over the complete run.",
-                styles={"color": "#4c6475", "font-size": "14px"}),
+        shoreline_card = pn.Card(plot_pane(self.shore_plot), self.shore_caption,
             title="Shoreline animation", collapsible=False, min_height=410, sizing_mode="stretch_width")
         energy_card = pn.Card(self.energy_view, plot_pane(self.energy_plot), self.energy_caption,
             title="Energy transport", collapsible=False, min_height=460, sizing_mode="stretch_width")
@@ -1154,7 +1292,10 @@ scales; the water surface uses its physical elevation without exaggeration.
                     margin=(0, 0, 12, 0), sizing_mode="stretch_width"),
                     title="Synchronized playback", collapsible=False, min_height=240, sizing_mode="stretch_width"),
             shoreline_card, energy_card, self.summary,
-            pn.Accordion(("Coastal gauge & energy accounting", pn.Column(plot_pane(self.gauge_plot), plot_pane(self.budget_plot),
+            pn.Accordion(("Coastal gauge & energy accounting", pn.Column(plot_pane(self.gauge_plot),
+                          plot_pane(self.transport_plot),
+                          pn.pane.Markdown("Shoreward transport counts water passing the offshore gauge, including repeated crossings after reflection. It is not flooded-land volume."),
+                          plot_pane(self.budget_plot),
                           sizing_mode="stretch_width")),
                 ("Physics, definitions & course connections", numerics), active=[], sizing_mode="stretch_width"),
             self.save_results,

@@ -19,6 +19,7 @@ MAX_CELL_UPDATES = 1_200_000_000
 SOLVERS = {
     "CTCS propagation + nonlinear run-up": "hybrid",
     "Nonlinear shallow-water": "nonlinear",
+    "CTCS propagation only": "ctcs",
 }
 PRESETS = {
     "Continental shelf": (
@@ -242,20 +243,22 @@ def shoreline_to_right(nodes, source_x):
 
 
 def energy_components(h, q, bed, density, gravity, width, dx, dry_depth=1e-6,
-                      reference_depth=None):
+                      reference_depth=None, linear=False):
     """Available energy relative to still water, integrated per horizontal cell.
 
     On initially wet bed: PE = rho*g*(h-h0)^2/2.
     On initially dry land: PE = rho*g*(h^2/2 + b*h), including inland b < 0.
     Supply the fixed reference_depth to distinguish dry lowland from ocean.
     Below sea level this potential-energy change can be negative as water falls.
+    Linear CTCS uses the fixed reference depth in its kinetic energy.
     """
     h = np.asarray(h)
     q = np.asarray(q)
     h0 = np.maximum(-bed, 0.0) if reference_depth is None else np.asarray(reference_depth)
-    u = np.divide(q, h, out=np.zeros_like(q), where=h > dry_depth)
+    kinetic_depth = h0 if linear else h
+    u = np.divide(q, kinetic_depth, out=np.zeros_like(q), where=kinetic_depth > dry_depth)
     scale = density * width * dx
-    kinetic = scale * 0.5 * h * u**2
+    kinetic = scale * 0.5 * kinetic_depth * u**2
     change = h - h0
     potential = scale * gravity * (0.5 * change**2 + (bed + h0) * change)
     return kinetic, potential
@@ -400,12 +403,39 @@ def ctcs_time_step(model, reference_depth):
     if not model.adaptive and model.dt > limit * (1 + 1e-10):
         raise ValueError(f"Fixed CTCS dt exceeds the CFL limit ({limit:.6g} s).")
     target = min(model.dt, limit) if model.adaptive else model.dt
-    stage_end = min(model.ctcs_duration, model.duration)
+    stage_end = model.duration if model.solver == "ctcs" else min(model.ctcs_duration, model.duration)
     steps = int(np.ceil(stage_end / target))
     dt = stage_end / steps
     if dt < 1e-10 or not np.isfinite(dt):
         raise ValueError("The CTCS time step is too small. Increase dt or the stage duration.")
     return dt, steps, float(limit)
+
+
+def observation_index(model, x, reference_depth, coast):
+    """Choose a connected wet gauge offshore of the coast or the domain end."""
+    if coast is None and model.solver != "ctcs":
+        return None
+    wet = np.flatnonzero(reference_depth > model.dry_depth)
+    if not len(wet):
+        return None
+    offset = 1500.0 if model.solver == "ctcs" else model.gauge_offset
+    target = (model.length if coast is None else coast) - offset
+    return int(wet[np.argmin(abs(x[wet] - target))])
+
+
+def ctcs_only_setup_reason(model, h, q, reference_depth):
+    """Reject states that a fixed-ocean, frictionless linear update cannot use."""
+    if model.manning > 0:
+        return "CTCS propagation only requires Manning n = 0. Choose another method to include friction."
+    wet = reference_depth > model.dry_depth
+    count = int(np.count_nonzero(wet))
+    if count < 2 or not np.all(wet[:count]) or np.any(wet[count:]):
+        return "CTCS needs a continuous initially wet ocean connected to the left boundary."
+    if np.any(h[~wet] > model.dry_depth) or np.any(q[~wet] != 0):
+        return "CTCS propagation only cannot evolve water on initially dry land."
+    if np.any(h[wet] <= model.dry_depth):
+        return "CTCS propagation only needs positive water depth in every initially wet cell."
+    return None
 
 
 def ctcs_handover_reason(model, h, q, reference_depth, has_shore=False,
@@ -447,8 +477,9 @@ class _CTCSStage:
 
     eta_tt = g*d/dx(H*eta_x). Face discharge is staggered by half a time step;
     the first step is a second-order Taylor start. Only the connected ocean is
-    advanced. Land stays dry until the whole state is handed to the nonlinear
-    update. A proposed step may be discarded without altering the accepted state.
+    advanced. Land stays dry in CTCS-only mode; hybrid mode can hand the state
+    to the nonlinear update. A proposed step may be discarded without altering
+    the accepted state.
     """
 
     def __init__(self, model, reference_depth, h, q):
@@ -521,6 +552,8 @@ def simulate(
     conditions without substituting a different solver. UI state never enters
     this module. `dt` is the requested maximum in adaptive mode. Hybrid mode
     evolves CTCS first, then passes h and q unchanged to the nonlinear update.
+    CTCS-only mode keeps a fixed coastline, flags linearity limits, and returns
+    a partial result before a trial would remove water from a wet cell.
     """
     nodes = normalize_nodes(nodes, model.length)
     x, bed = grid(model, nodes)
@@ -534,20 +567,18 @@ def simulate(
             raise ValueError("The initial condition must supply finite h >= 0 and q on the model grid.")
         q[h <= model.dry_depth] = 0.0
     coast = shoreline_to_right(nodes, model.source_x)
-    gauge_i = None
-    if coast is not None:
-        wet = np.flatnonzero((x < coast) & (bed < -model.dry_depth))
-        if len(wet):
-            gauge_i = int(wet[np.argmin(abs(x[wet] - (coast - model.gauge_offset)))])
+    ctcs_only = model.solver == "ctcs"
+    gauge_i = observation_index(model, x, reference_depth, coast)
     times, depths, discharges = [], [], []
     history = {name: [] for name in (
         "time_s", "coastal_eta_m", "runup_m", "inundation_m", "front_x_m",
         "kinetic_j", "potential_j", "remaining_j", "boundary_out_j",
         "friction_loss_j", "residual_j", "volume_m3", "mass_balance_m3", "solver_phase",
+        "coastal_velocity_m_s", "coastal_discharge_m3_s", "shoreward_volume_m3",
     )}
     maximum_depth = h.copy()
     initial_k, initial_p = energy_components(h, q, bed, model.density, g, model.width, dx,
-        model.dry_depth, reference_depth=reference_depth)
+        model.dry_depth, reference_depth=reference_depth, linear=ctcs_only)
     initial_energy = float(np.sum(initial_k + initial_p))
     initial_volume = float(model.width * dx * np.sum(h))
     boundary_energy = friction_loss = boundary_volume = 0.0
@@ -566,6 +597,9 @@ def simulate(
     ctcs_dt = None
     handover_time = handover_reason = None
     handover_h = handover_q = None
+    linearity_warning = linearity_warning_time = stop_reason = None
+    shoreward_volume = 0.0
+    arrival_threshold = max(1e-9 if ctcs_only else 0.01, abs(model.amplitude) * 0.01)
     ocean_shore = shoreline_to_right(nodes, float(nodes[0, 0])) is not None
 
     def handover(reason):
@@ -577,7 +611,16 @@ def simulate(
         if history["solver_phase"]:
             history["solver_phase"][-1] = 1
 
-    if model.solver == "hybrid":
+    if ctcs_only:
+        reason = ctcs_only_setup_reason(model, h, q, reference_depth)
+        if reason is not None:
+            raise ValueError(reason)
+        linearity_warning = ctcs_handover_reason(model, h, q, reference_depth)
+        if linearity_warning is not None:
+            linearity_warning_time = 0.0
+        ctcs = _CTCSStage(model, reference_depth, h, q)
+        ctcs_dt, phase = ctcs.dt, 0
+    elif model.solver == "hybrid":
         reason = ctcs_handover_reason(model, h, q, reference_depth, ocean_shore)
         if reason is not None:
             handover(reason)
@@ -587,27 +630,38 @@ def simulate(
 
     def save_diagnostics():
         nonlocal peak_runup, peak_inundation, crest, trough, arrival, peak_runup_time, peak_coast_time
+        nonlocal shoreward_volume
         k, p = energy_components(h, q, bed, model.density, g, model.width, dx,
-            model.dry_depth, reference_depth=reference_depth)
+            model.dry_depth, reference_depth=reference_depth, linear=ctcs_only)
         kj, pj = float(k.sum()), float(p.sum())
-        runup, inundation, front_x = _front(h, bed, x, coast, model.front_depth, dx)
-        if coast is not None:
+        runup, inundation, front_x = ((np.nan, np.nan, np.nan) if ctcs_only else
+            _front(h, bed, x, coast, model.front_depth, dx))
+        if coast is not None and not ctcs_only:
             if runup > peak_runup:
                 peak_runup, peak_runup_time = runup, t
             peak_inundation = max(peak_inundation, inundation)
-        eta = np.nan
-        if gauge_i is not None and h[gauge_i] > model.front_depth:
+        eta = velocity = discharge = np.nan
+        gauge_depth_limit = model.dry_depth if ctcs_only else model.front_depth
+        if gauge_i is not None and h[gauge_i] > gauge_depth_limit:
             eta = float(h[gauge_i] + bed[gauge_i])
+            velocity = float(q[gauge_i] / (reference_depth[gauge_i] if ctcs_only else h[gauge_i]))
+            discharge = float(model.width * q[gauge_i])
             if eta > crest:
                 crest, peak_coast_time = eta, t
             trough = min(trough, eta)
-            if arrival is None and abs(eta) >= max(0.01, abs(model.amplitude) * 0.01):
+            if arrival is None and abs(eta) >= arrival_threshold:
                 arrival = t
+        if history["time_s"] and np.isfinite(discharge):
+            previous = history["coastal_discharge_m3_s"][-1]
+            if np.isfinite(previous):
+                # Module 08 trapezoidal rule for positive flow through the gauge.
+                shoreward_volume += 0.5 * (t - history["time_s"][-1]) * (max(previous, 0.0) + max(discharge, 0.0))
         volume = float(model.width * dx * h.sum())
         values = (
             t, eta, runup, inundation, front_x, kj, pj, kj + pj,
             boundary_energy, friction_loss, initial_energy - kj - pj - boundary_energy - friction_loss,
             volume, volume - initial_volume + boundary_volume, phase,
+            velocity, discharge, shoreward_volume if gauge_i is not None else np.nan,
         )
         for name, value in zip(history, values):
             history[name].append(value)
@@ -631,16 +685,28 @@ def simulate(
                 f"{MAX_STEPS:,} steps or {MAX_CELL_UPDATES:,} cell updates. "
                 "Increase dx or shorten the duration."
             )
-        if ctcs is not None and ctcs_steps >= ctcs.steps:
+        if not ctcs_only and ctcs is not None and ctcs_steps >= ctcs.steps:
             handover("The requested CTCS stage time limit was reached.")
         if ctcs is not None:
             dt = ctcs.dt
             new_h, new_q, volume_out, energy_out = ctcs.advance()
             if not np.all(np.isfinite(new_h)) or not np.all(np.isfinite(new_q)):
+                if ctcs_only:
+                    stop_reason = "The next CTCS state was nonfinite; only earlier accepted steps are reported."
+                    break
                 raise ValueError("CTCS produced a nonfinite trial state. Check the grid and time step.")
+            if ctcs_only and np.any(new_h[reference_depth > model.dry_depth] <= model.dry_depth):
+                stop_reason = "The next CTCS step would empty an initially wet cell. A fixed-ocean linear model cannot continue through drying."
+                break
             reason = ctcs_handover_reason(model, new_h, new_q, reference_depth,
-                ocean_shore, ctcs.signal_threshold)
-            if reason is not None:
+                ocean_shore and not ctcs_only, ctcs.signal_threshold)
+            if ctcs_only:
+                if reason is not None and linearity_warning is None:
+                    linearity_warning, linearity_warning_time = reason, (ctcs_steps + 1) * dt
+                boundary_volume += volume_out
+                boundary_energy += energy_out
+                ctcs_steps += 1
+            elif reason is not None:
                 # Discard this trial; the nonlinear step starts at the last
                 # accepted time, from the unmodified h and q below.
                 handover(reason)
@@ -670,7 +736,8 @@ def simulate(
         h, q = new_h, new_q
         maximum_depth = np.maximum(maximum_depth, h)
         if ctcs is not None:
-            t = min(model.ctcs_duration, model.duration) if ctcs_steps == ctcs.steps else ctcs_steps * dt
+            stage_end = model.duration if ctcs_only else min(model.ctcs_duration, model.duration)
+            t = stage_end if ctcs_steps == ctcs.steps else ctcs_steps * dt
         else:
             t = min(model.duration, t + dt)
         dt_min, dt_max = min(dt_min, dt), max(dt_max, dt)
@@ -681,23 +748,38 @@ def simulate(
             progress(percent, "CTCS offshore propagation" if phase == 0 else "Nonlinear propagation and run-up")
             last_percent = percent
 
+    if not times or times[-1] != t:
+        times.append(t)
+        depths.append(h.copy())
+        discharges.append(q.copy())
     history = {name: np.asarray(values) for name, values in history.items()}
+    gauge_speed = float(np.sqrt(g * reference_depth[gauge_i])) if gauge_i is not None else None
+    currents = history["coastal_velocity_m_s"]
+    finite_currents = currents[np.isfinite(currents)]
     summary = dict(
         initial_energy_j=initial_energy, final_energy_j=float(history["remaining_j"][-1]),
         boundary_out_j=boundary_energy, friction_loss_j=friction_loss,
         residual_j=float(history["residual_j"][-1]), steps=step,
-        dt_min_s=dt_min, dt_max_s=dt_max, actual_dx_m=dx,
-        max_runup_m=peak_runup if coast is not None else None,
-        max_inundation_m=peak_inundation if coast is not None else None,
+        dt_min_s=dt_min if step else 0.0, dt_max_s=dt_max, actual_dx_m=dx,
+        max_runup_m=peak_runup if coast is not None and not ctcs_only else None,
+        max_inundation_m=peak_inundation if coast is not None and not ctcs_only else None,
         max_coastal_crest_m=float(crest) if np.isfinite(crest) else None,
         coastal_trough_m=float(trough) if np.isfinite(trough) else None,
         coastal_crest_time_s=peak_coast_time, arrival_time_s=arrival,
-        peak_runup_time_s=peak_runup_time if coast is not None else None,
+        peak_runup_time_s=peak_runup_time if coast is not None and not ctcs_only else None,
         initial_volume_m3=initial_volume,
         mass_balance_m3=float(history["mass_balance_m3"][-1]),
-        final_maximum_speed_m_s=float(np.max(np.divide(abs(q), h, out=np.zeros_like(q), where=h > model.dry_depth))),
+        final_maximum_speed_m_s=float(np.max(np.divide(abs(q), reference_depth if ctcs_only else h,
+            out=np.zeros_like(q), where=(reference_depth if ctcs_only else h) > model.dry_depth))),
         ctcs_steps=ctcs_steps, nonlinear_steps=nonlinear_steps, ctcs_dt_s=ctcs_dt,
         handover_time_s=handover_time, handover_reason=handover_reason,
+        coastal_wave_height_m=float(crest - trough) if np.isfinite(crest) and np.isfinite(trough) else None,
+        coastal_wave_speed_m_s=gauge_speed,
+        max_coastal_current_m_s=float(np.max(abs(finite_currents))) if finite_currents.size else None,
+        shoreward_volume_m3=shoreward_volume if gauge_i is not None else None,
+        arrival_threshold_m=arrival_threshold, completed_duration_s=t,
+        stopped_early=stop_reason is not None, stop_reason=stop_reason,
+        linearity_warning=linearity_warning, linearity_warning_time_s=linearity_warning_time,
     )
     return Result(model, nodes, x, bed, np.asarray(times), np.asarray(depths),
                   np.asarray(discharges), history, summary, coast, gauge_i, maximum_depth,
