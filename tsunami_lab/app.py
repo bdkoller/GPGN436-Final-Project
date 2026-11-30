@@ -1100,8 +1100,8 @@ nonlinear evolution without restarting the wave or resetting energy/volume budge
 Manning friction or an initially unsuitable linear state starts nonlinear evolution immediately.
 
 To let the shoreline move, the nonlinear stage evolves **h** and **q = hu**.
-An explicit local Lax-Friedrichs flux and hydrostatic bed
-correction extend the class ideas to wet/dry cells. These additions are
+Limited MUSCL reconstruction, a local Lax-Friedrichs flux, hydrostatic bed
+corrections, and two-stage SSP-RK2 extend the class ideas to wet/dry cells. These additions are
 explained in `README.md`; they are not the CTCS acoustic solver from class.
 
 **Energy:** initial = remaining + net outward boundary transport + modeled

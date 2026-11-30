@@ -14,7 +14,8 @@ beyond the supplied class wave stencil. The complete staged calculation is not
 claimed to be second order simply because its initial stage uses CTCS.
 
 Benjamin selected `verification.ipynb` as the sole verification notebook and
-reran it in the local `tsunami-lab` environment on November 28, 2026. Its saved
+ran the original update on November 28, 2026, then restarted the kernel and
+reran all four tests locally with MUSCL/RK2 on November 30, 2026. Its saved
 setup output identifies this project's `tsunami_lab/simulation.py`. The notebook
 calls the same `simulation.simulate` as the app for four checks: a linear
 d'Alembert wave, the nonlinear Ritter dry-bed problem, still-water balance,
@@ -23,7 +24,9 @@ The numerical tables and interpretations describe that student-run evidence.
 
 Codex reviewed the selected notebook and revised its direct import, comment
 formatting, model-default reference, CFL/error explanations, limitations, plot
-labels, and dry-land mask. Those existing benchmark inputs and solver calculations are unchanged.
+labels, and dry-land mask. The benchmark inputs and notebook calculations
+are unchanged; the nonlinear solver imported by the notebook was subsequently
+upgraded as described below.
 Codex did not generate or execute the notebook, application, tests, browser checks, or
 installation checks.
 
@@ -35,10 +38,48 @@ gentle beach preset and its 200 km JSON scenario were drafted by Codex.
 Benjamin ran the full coastal example at 100 m and 50 m spacing and saved
 the app summaries and CSV histories. Codex read those files and documented
 the measured outputs, solver stages, and energy-budget limitations in the README.
-At Benjamin's request, the saved example now uses 50 m spacing. Its energy
-residual remains 51.98%, and the two grids give substantially different run-up
-and inundation, so these results are described as grid-dependent estimates.
-No higher-order solver update was added and no simulation was run by Codex.
+At Benjamin's request, the saved input uses 50 m spacing. The original 50 m
+run has a 51.98% energy residual and differs substantially from the original
+100 m result; both remain labeled first-order comparisons.
+Benjamin also ran the original update at 25 m spacing; its saved residual is
+42.39%, with 32.34 m run-up and 12950 m inundation. These three grids remain
+comparison baselines rather than outputs of the subsequent solver revision.
+
+On November 30, 2026, at Benjamin's request on a separate development branch,
+Codex replaced the nonlinear spatial update with limited MUSCL reconstruction,
+depth-weighted face velocities, the matching within-cell bed correction, and
+two-stage SSP-RK2. Boundary volume and energy fluxes now use the same two-stage
+weights, and both stages enforce CFL limits. The class CTCS stage, PDEs,
+handover, and energy diagnostic were retained. Existing full-step Manning
+friction was retained; a global second-order claim with friction or wet/dry
+fronts is not made.
+
+Codex added the optional `energy_check.py` for a smooth nonlinear-wave energy
+refinement comparison. Benjamin ran it and reported residuals of 0.43288092%,
+0.05339065%, and 0.00635314% for 250, 125, and 62.5 m grids, with zero boundary
+export and volume-balance errors at roundoff scale. This energy diagnostic is
+not a measurement of the solution's convergence order.
+
+Benjamin also ran the updated coastal example at 50 m and 25 m and saved
+the `muscl` summaries and histories. Their residuals are 30.55% and 30.00%,
+with run-up of 42.19 m and 44.91 m and inundation of 16900 m and 17975 m.
+Run-up changes by about 6.44% between those grids. These are maxima within
+55 minutes, reached near the end of the interval. Remaining numerical losses
+and bore dissipation have not been separated.
+
+The kernel-restarted notebook now reports Ritter relative L1 depth/discharge
+errors of 0.001169 and 0.005021 at 12.5 m, refinement slopes of 0.99 and 0.98,
+and a finest 1 cm front lag of about 49 m. Still-water departures remain tiny.
+The final plane-beach refinement changes reported run-up by 0.0315 m, about
+0.34%. The finest staged run takes 2549 CTCS and 12736 nonlinear steps.
+Its asymptotic-reference and reporting-threshold limitations remain explicit.
+
+Codex read Benjamin's saved outputs and updated the notebook's markdown,
+README, completion lists, and presentation notes to match. No code cells,
+benchmark settings, or saved numerical outputs were changed by these
+documentation edits. No simulations, energy-check runs, tests, notebook cells, or browser
+checks were executed by Codex for this revision. These checks support the
+stated cases, not arbitrary coastal accuracy or a globally second-order solver.
 
 Codex also researched and drafted the amplitude and source-width help cards,
 including historical source-scale references and the distinction between

@@ -261,8 +261,19 @@ def energy_components(h, q, bed, density, gravity, width, dx, dry_depth=1e-6,
     return kinetic, potential
 
 
+def _limited_slope(values):
+    """Return monotonized-central cell increments without new extrema."""
+    slope = np.zeros_like(values)
+    backward = values[1:-1] - values[:-2]
+    forward = values[2:] - values[1:-1]
+    centered = 0.5 * (backward + forward)
+    magnitude = np.minimum(abs(centered), 2 * np.minimum(abs(backward), abs(forward)))
+    slope[1:-1] = np.where(backward * forward > 0, np.sign(centered) * magnitude, 0.0)
+    return slope
+
+
 def _interfaces(h, q, bed, model):
-    """Local Lax-Friedrichs flux + hydrostatic bed correction.
+    """Limited MUSCL states, Rusanov flux, and hydrostatic bed correction.
 
     Everything here is an explicit array operation. This is the small extension
     beyond the class CTCS wave equation needed for a moving wet/dry shoreline.
@@ -273,10 +284,28 @@ def _interfaces(h, q, bed, model):
     if model.right_boundary == "Reflecting":
         qg[-1] *= -1
     u = np.divide(qg, hg, out=np.zeros_like(qg), where=hg > model.dry_depth)
-    high_bed = np.maximum(bg[:-1], bg[1:])
-    hl = np.maximum(0.0, hg[:-1] + bg[:-1] - high_bed)
-    hr = np.maximum(0.0, hg[1:] + bg[1:] - high_bed)
-    ul, ur = u[:-1], u[1:]
+    dh = _limited_slope(hg)
+    deta = _limited_slope(hg + bg)
+    du = _limited_slope(u)
+    reconstruct = np.zeros_like(hg, dtype=bool)
+    reconstruct[1:-1] = ((hg[:-2] > model.dry_depth)
+                          & (hg[1:-1] > model.dry_depth)
+                          & (hg[2:] > model.dry_depth))
+    # Constant states beside dry cells and boundaries retain the robust update.
+    reconstruct[[1, -2]] = False
+    for slope in (dh, deta, du):
+        slope[~reconstruct] = 0.0
+    h_minus, h_plus = hg - 0.5 * dh, hg + 0.5 * dh
+    db = deta - dh
+    b_minus, b_plus = bg - 0.5 * db, bg + 0.5 * db
+    inverse_h = np.divide(1.0, hg, out=np.zeros_like(hg), where=hg > model.dry_depth)
+    # Depth-weighted velocities preserve the cell's mean discharge.
+    u_minus = u - 0.5 * h_plus * inverse_h * du
+    u_plus = u + 0.5 * h_minus * inverse_h * du
+    high_bed = np.maximum(b_plus[:-1], b_minus[1:])
+    hl = np.maximum(0.0, h_plus[:-1] + b_plus[:-1] - high_bed)
+    hr = np.maximum(0.0, h_minus[1:] + b_minus[1:] - high_bed)
+    ul, ur = u_plus[:-1], u_minus[1:]
     ql, qr = hl * ul, hr * ur
     g = model.gravity
     speed = np.maximum(abs(ul) + np.sqrt(g * hl), abs(ur) + np.sqrt(g * hr))
@@ -284,15 +313,63 @@ def _interfaces(h, q, bed, model):
     momentum_flux = (0.5 * (ql * ul + 0.5 * g * hl**2 + qr * ur + 0.5 * g * hr**2)
                      - 0.5 * speed * (qr - ql))
     # The bed-source correction balances pressure exactly for still water.
-    flux_for_left = momentum_flux + 0.5 * g * (hg[:-1]**2 - hl**2)
-    flux_for_right = momentum_flux + 0.5 * g * (hg[1:]**2 - hr**2)
+    flux_for_left = momentum_flux + 0.5 * g * (h_plus[:-1]**2 - hl**2)
+    flux_for_right = momentum_flux + 0.5 * g * (h_minus[1:]**2 - hr**2)
+    bed_source = g * hg[1:-1] * db[1:-1]
     # Consistent numerical mechanical-energy flux for the boundary budget.
     el = 0.5 * hl * ul**2 + 0.5 * g * hl**2 + g * high_bed * hl
     er = 0.5 * hr * ur**2 + 0.5 * g * hr**2 + g * high_bed * hr
     psi_l = ql * (0.5 * ul**2 + g * (hl + high_bed))
     psi_r = qr * (0.5 * ur**2 + g * (hr + high_bed))
     energy_flux = 0.5 * (psi_l + psi_r) - 0.5 * speed * (er - el)
-    return mass_flux, flux_for_left, flux_for_right, energy_flux
+    return mass_flux, flux_for_left, flux_for_right, energy_flux, bed_source, float(np.max(speed))
+
+
+def _nonlinear_rhs(h, q, bed, model):
+    """Return depth/flow rates, net outward fluxes, and the reconstructed CFL limit."""
+    fm, fq_left, fq_right, fe, bed_source, speed = _interfaces(h, q, bed, model)
+    dx = model.actual_dx
+    dh = -(fm[1:] - fm[:-1]) / dx
+    dq = -(fq_left[1:] - fq_right[:-1] + bed_source) / dx
+    stable_dt = model.cfl * dx / max(speed, 1e-12)
+    return dh, dq, float(fm[-1] - fm[0]), float(fe[-1] - fe[0]), stable_dt
+
+
+def _nonlinear_euler(h, q, dh, dq, dt, dry_depth):
+    """Form one Euler stage and reject invalid states before dry-cell handling."""
+    next_h, next_q = h + dt * dh, q + dt * dq
+    if not np.all(np.isfinite(next_h)) or not np.all(np.isfinite(next_q)):
+        raise ValueError("A nonlinear stage became nonfinite. Use a less extreme configuration.")
+    if np.min(next_h) < -1e-8:
+        raise ValueError("A negative water depth occurred. Refine the bed/grid or use a smaller time step.")
+    next_h = np.maximum(next_h, 0.0)
+    next_q[next_h <= dry_depth] = 0.0
+    return next_h, next_q
+
+
+def _nonlinear_step(h, q, bed, model, remaining_time):
+    """Advance SSP-RK2 with stage CFL checks and matching boundary quadrature."""
+    dh0, dq0, mass0, energy0, stable_dt = _nonlinear_rhs(h, q, bed, model)
+    if not model.adaptive and model.dt > stable_dt * (1 + 1e-10):
+        raise ValueError(f"Fixed dt exceeds the current CFL limit ({stable_dt:.6g} s). Reduce dt or enable CFL-limited stepping.")
+    dt = min(model.dt, stable_dt, remaining_time)
+    while True:
+        if dt < 1e-10 or not np.isfinite(dt):
+            raise ValueError("The time step became too small. Reduce amplitude or smooth extreme bed changes.")
+        h1, q1 = _nonlinear_euler(h, q, dh0, dq0, dt, model.dry_depth)
+        dh1, dq1, mass1, energy1, stage_limit = _nonlinear_rhs(h1, q1, bed, model)
+        if dt > stage_limit * (1 + 1e-10):
+            if not model.adaptive:
+                raise ValueError(f"Fixed dt exceeds the second-stage CFL limit ({stage_limit:.6g} s). Reduce dt or enable CFL-limited stepping.")
+            # Retry from the accepted state without advancing time or budgets.
+            dt = min(0.9 * dt, 0.95 * stage_limit)
+            continue
+        h2, q2 = _nonlinear_euler(h1, q1, dh1, dq1, dt, model.dry_depth)
+        next_h, next_q = 0.5 * (h + h2), 0.5 * (q + q2)
+        next_q[next_h <= model.dry_depth] = 0.0
+        volume_out = 0.5 * dt * model.width * (mass0 + mass1)
+        energy_out = 0.5 * dt * model.density * model.width * (energy0 + energy1)
+        return next_h, next_q, dt, volume_out, energy_out
 
 
 def _front(h, bed, x, coast, front_depth, dx):
@@ -572,23 +649,10 @@ def simulate(
                 boundary_energy += energy_out
                 ctcs_steps += 1
         if ctcs is None:
-            u = np.divide(q, h, out=np.zeros_like(q), where=h > model.dry_depth)
-            max_speed = float(np.max(abs(u) + np.sqrt(g * h)))
-            stable_dt = model.cfl * dx / max(max_speed, 1e-12)
-            if not model.adaptive and model.dt > stable_dt * (1 + 1e-10):
-                raise ValueError(f"Fixed dt exceeds the current CFL limit ({stable_dt:.6g} s). Reduce dt or enable CFL-limited stepping.")
-            dt = min(model.dt, stable_dt, model.duration - t)
-            if dt < 1e-10 or not np.isfinite(dt):
-                raise ValueError("The time step became too small. Reduce amplitude or smooth extreme bed changes.")
-            fm, fq_left, fq_right, fe = _interfaces(h, q, bed, model)
-            new_h = h - (dt / dx) * (fm[1:] - fm[:-1])
-            new_q = q - (dt / dx) * (fq_left[1:] - fq_right[:-1])
-            if np.min(new_h) < -1e-8:
-                raise ValueError("A negative water depth occurred. Refine the bed/grid or use a smaller time step.")
-            new_h = np.maximum(new_h, 0.0)  # floating-point roundoff only
-            new_q[new_h <= model.dry_depth] = 0.0
-            boundary_energy += dt * model.density * model.width * float(fe[-1] - fe[0])
-            boundary_volume += dt * model.width * float(fm[-1] - fm[0])
+            new_h, new_q, dt, volume_out, energy_out = _nonlinear_step(
+                h, q, bed, model, model.duration - t)
+            boundary_energy += energy_out
+            boundary_volume += volume_out
             if model.manning > 0:
                 wet = new_h > model.dry_depth
                 old_q = new_q.copy()

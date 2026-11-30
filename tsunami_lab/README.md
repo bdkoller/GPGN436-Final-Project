@@ -12,18 +12,26 @@ your computer; the interface opens in your browser.
 
 The default computation is **CTCS propagation + nonlinear run-up**: a linear
 CTCS wave stage followed by one global handover to nonlinear shallow-water
-evolution. **Nonlinear shallow-water** retains the original nonlinear update
+evolution. **Nonlinear shallow-water** uses the nonlinear update
 throughout. Both computation options support the existing coastal outputs;
 the nonlinear stage is responsible for moving the shoreline and flooding land.
 
-**Verification status:** Benjamin ran `verification.ipynb` against this project's
-`simulation.py` in the `tsunami-lab` environment. All four tests have saved
+**Current solver:** the nonlinear update uses limited MUSCL reconstruction
+and SSP-RK2 to reduce numerical smoothing. CTCS and the PDEs are unchanged.
+The original first-order coastal runs remain available as labeled comparisons.
+
+**Verification status:** Benjamin restarted the kernel and ran
+`verification.ipynb` against this project's `simulation.py` in the `tsunami-lab`
+environment on November 30, 2026. All four tests have saved
 outputs and interpretations: linear CTCS propagation, the nonlinear Ritter
 dry-bed problem, still-water balance, and nonbreaking plane-beach run-up.
 The run-up test exercises both solver stages and shows smaller changes between
 successively finer grids. Its finest results exceed the approximate reference,
-and resolution sensitivity remains.
-The deep-basin working example also has saved application results, documented
+and the final nonlinear refinement changes the reported maximum by about 0.34%.
+Benjamin also ran the separate smooth-wave energy check and the updated
+deep-basin example at 50 m and 25 m. These results support the tested cases,
+not arbitrary coastline accuracy or a global second-order convergence claim.
+The deep-basin application results are documented
 under [Examples and expected behavior](#examples-and-expected-behavior).
 
 ## Install and launch
@@ -301,9 +309,10 @@ nonlinear initial disturbance selects nonlinear evolution immediately, with a
 recorded reason and zero CTCS steps. The constant-time class stencil is not
 being extended to solve dry cells or nonlinear bores.
 
-The hybrid result does not inherit second-order accuracy from its initial CTCS
-stage: the later nonlinear flux is first order, and physical linearization,
-boundary treatment, discharge interpolation, and switching also contribute error.
+The hybrid result is not established to be globally second order simply because
+CTCS and the smooth, fully wet MUSCL/RK2 update are formally second order.
+Limiting, wet/dry treatment, physical linearization, boundary treatment,
+discharge interpolation, and switching also affect accuracy.
 Tests 1-3 check the stages separately with analytical comparisons and still-water
 balance. The executed Test 4 compares plane-beach run-up at four spacings and
 repeats its finest grid with the staged solver. Both stages take steps, and
@@ -334,13 +343,30 @@ Lax-Friedrichs (also called Rusanov) flux is
 Fhat[i+1/2] = (F(U_left) + F(U_right))/2
              - a[i+1/2] (U_right - U_left)/2
 a = max(|u_left| + sqrt(g h_left), |u_right| + sqrt(g h_right))
-U_new[i] = U[i] - dt/dx (Fhat[i+1/2] - Fhat[i-1/2])
+L(U)[i] = -(Fhat[i+1/2] - Fhat[i-1/2])/dx
 ```
 
-This is an explicit, first-order conservative scheme, with a finite-volume
-interpretation. The stabilizing flux term introduces numerical smoothing.
-It is not the second-order CTCS or eighth-order acoustic stencil from class.
-It is used after the staged handover, or throughout when nonlinear-only is chosen.
+Interface states now use piecewise linear MUSCL reconstruction. A monotonized-
+central limiter restricts the cell increments of depth h, surface h+b, and
+velocity u. Reconstructed velocity is depth weighted so the two face discharges
+average to the cell discharge. Bed increments follow from surface minus depth
+increments. Cells beside dry cells and at domain boundaries use constant states
+for the original robust hydrostatic flux. The bed between editor nodes still
+uses the same piecewise linear interpolation.
+
+The explicit SSP-RK2 (Heun) update evaluates the spatial operator twice:
+
+```text
+U1 = U + dt L(U)
+U2 = U1 + dt L(U1)
+U_new = (U + U2)/2
+```
+
+With zero Manning friction, the method is formally second order in smooth,
+fully wet regions. Limiting and wet/dry treatment reduce the local order near
+sharp fronts. The Rusanov flux still introduces numerical smoothing; this is
+not an exactly energy-conserving method. It is used after the staged handover,
+or throughout when nonlinear-only is chosen, and is distinct from class CTCS.
 
 With variable bed elevation, each interface first uses
 
@@ -353,21 +379,24 @@ q_right_star = h_right_star * u_right
 ```
 
 The flux is evaluated on these reconstructed states. Its momentum component
-gets the left/right pressure corrections g(h²-h_star²)/2. This balances pressure
-against the bed slope for water at rest, avoiding a spurious wave caused solely
-by a sloping bed. `_interfaces` shows the full implementation.
+gets the left/right pressure corrections g(h_face²-h_star²)/2. A centered
+within-cell source, -g h (b_plus-b_minus)/dx, balances the reconstructed bed
+slope. Both corrections are needed to preserve a resting surface with the
+linear reconstruction. `_interfaces` and `_nonlinear_rhs` show the implementation.
 
 The stability restriction is
 
 ```text
-dt <= 0.45 dx / max_i(|u_i| + sqrt(g h_i))
+dt <= 0.45 dx / max_faces(|u| + sqrt(g h_star))
 ```
 
-It is re-evaluated every step. The final step may be shortened to reach the
-requested end time. A conservative CFL factor is used for the positivity-
-preserving first-order update. Non-roundoff negative depth stops the run instead
-of being silently clipped. Discharge is zeroed in cells with h <= 1e-6 m;
-remaining positive depths are retained, rather than deleting water mass.
+The reconstructed face speeds are checked at both RK stages. Adaptive runs
+retry from the accepted state with a smaller dt if the second stage tightens
+the limit; fixed-step runs report a CFL error instead. The final step may be
+shortened to reach the requested end time. Non-roundoff negative depth at
+either Euler stage stops the run instead of being silently clipped. Discharge
+is zeroed in cells with h <= 1e-6 m; remaining positive depths are retained,
+rather than deleting water mass.
 
 Manning friction uses a local semi-implicit update of q with h held fixed:
 
@@ -377,6 +406,8 @@ q_after = q_before / (1 + dt g n² |q_before| / h^(7/3))
 
 This decreases the kinetic energy without reversing the local flow. The actual
 discrete reduction is recorded separately from the other energy residuals.
+This existing full-step friction treatment follows the RK2 transport update;
+when friction is enabled, its first-order splitting limits the combined time order.
 The default n = 0 leaves this friction term off so the class wave behavior is
 easier to isolate.
 
@@ -498,7 +529,9 @@ psi = q [u²/2 + g(h+b)]
 ```
 
 An interface-consistent local Lax-Friedrichs energy flux is integrated at the
-domain boundaries during nonlinear evolution. CTCS instead integrates the linear
+domain boundaries during nonlinear evolution, using the average of both RK
+stage fluxes. The volume budget uses the same stage weights. Discarded trial
+stages do not contribute to either budget. CTCS instead integrates the linear
 flux rho W g eta q using its time-centered boundary states. Both contribute to
 one continuous boundary budget, without an artificial internal boundary at
 handover. The budget is reported as
@@ -550,6 +583,11 @@ amplitude. The land rises 50 m over the final 20 km (1:400), giving the moving
 wet front room to advance inland after nonlinear evolution begins. The geometry
 is an idealized experiment, not a surveyed location.
 
+The current working example uses the MUSCL/RK2 nonlinear update. Benjamin's
+saved 50 m and 25 m application runs are linked below, alongside the original
+first-order runs for comparison. All maxima refer to the selected 55-minute
+simulation window.
+
 For a class-method walkthrough that includes CTCS propagation and nonlinear
 run-up, open [deep_basin_gentle_beach.json](examples/deep_basin_gentle_beach.json)
 using the sidebar's **Open a saved scenario (.json)** control. It supplies
@@ -578,8 +616,9 @@ The initial 5 m source is 0.5% of the 1000 m offshore depth. Its shoreward
 initialization directs the main pulse toward the beach, while the low coastal
 slope makes inundation easier to see. CTCS can hand over before its 30-minute
 limit if a guard triggers. Nonzero Manning roughness would skip CTCS entirely.
-Benjamin ran this scenario through the app at 100 m and 50 m spacing. The saved
-JSON now selects 50 m, and the results below refer to that run. To reproduce the working
+Benjamin ran this scenario through the updated app at 50 m and 25 m spacing.
+The saved JSON selects 50 m, and the main results below refer to that run.
+To reproduce the working
 example, load the JSON, retain its settings, press **Run simulation**, and let
 the calculation finish. Loading this file sets the CTCS cap to 30 minutes,
 overriding the app's 40-minute startup value. Compare the completed metrics
@@ -590,20 +629,20 @@ display and should be approximately reproduced with the same code and inputs.
 | --- | --- |
 | Completed simulation time | 55 min (3300 s) |
 | Actual Δx | 50 m |
-| Actual Δt range | 0.216–0.2272 s |
-| Explicit steps | 14532: 6987 CTCS and 7545 nonlinear |
+| Actual Δt range | 0.148–0.2272 s |
+| Explicit steps | 14714: 6987 CTCS and 7727 nonlinear |
 | CTCS constant Δt | 0.2272 s |
 | Handover time | 26.45 min (1587.15 s) |
 | Coastal gauge | x = 179.675 km; initial depth 3.25 m; 325 m offshore |
-| Threshold arrival at the gauge | 34.76 min |
-| Peak coastal crest at the gauge | 8.56 m above sea level |
-| Maximum run-up | 26.44 m above sea level |
-| Maximum inundation | 10600 m inland from the initial shore at x = 180 km |
+| Threshold arrival at the gauge | 34.96 min |
+| Peak coastal crest at the gauge | 8.93 m above sea level |
+| Maximum run-up within 55 min | 42.19 m above sea level |
+| Maximum inundation within 55 min | 16900 m inland from the initial shore at x = 180 km |
 
 Handover occurs before the time cap because the local displacement/depth or
 linear flow ratio reaches the 5% threshold. Both stages take steps, and the
 wave subsequently reaches the coastal gauge and floods the initially dry
-beach. The recorded maximum front is at x = 190.600 km. Run-up measures the
+beach. The recorded maximum front is at x = 196.900 km. Run-up measures the
 highest wetted cell-center bed elevation; inundation uses the cell edge, so
 the two outputs have slightly different spatial offsets on the 1:400 slope.
 They are cell-resolved estimates at 50 m spacing and a 1 cm reporting
@@ -616,11 +655,11 @@ at 3300 s:
 | Quantity | Saved result |
 | --- | --- |
 | Initial mechanical energy | 1.7786 × 10¹² J |
-| Mechanical energy remaining in the domain | 7.8395 × 10¹¹ J |
-| Net outward boundary energy transport | 7.0106 × 10¹⁰ J |
+| Mechanical energy remaining in the domain | 1.1646 × 10¹² J |
+| Net outward boundary energy transport | 7.0607 × 10¹⁰ J |
 | Manning friction loss | 0 J |
-| Unresolved/numerical energy residual | 9.2457 × 10¹¹ J (51.98% of initial energy) |
-| Volume-balance residual | -1.22 × 10⁻⁴ m³ |
+| Unresolved/numerical energy residual | 5.4344 × 10¹¹ J (30.55% of initial energy) |
+| Volume-balance residual | 1.80 × 10⁻⁵ m³ |
 
 The volume-balance residual is small relative to the initial water volume of
 about 1.5405 × 10¹¹ m³. This is the residual after accounting for boundary
@@ -631,22 +670,35 @@ in [Energy and units](#energy-and-units). This run does not separate their
 contributions, so the residual cannot be assigned to physical heating or
 bottom friction. Friction is disabled. Most of the reported energy residual
 accumulates after handover; its value at handover is about 2.88 × 10¹⁰ J.
-The large final residual limits quantitative interpretation of this coarse-grid
+The large final residual limits quantitative interpretation of this
 example, even though the accounting records where energy is represented as
 remaining, transported, or unresolved. Agreement with this saved run demonstrates
 reproducibility, not energy accuracy or converged coastal predictions.
 
-The earlier 100 m run gives 19.38 m run-up, 7800 m inundation, and a 65.17%
-energy residual. Refining to 50 m reduces the residual but changes run-up and
-inundation by about 36%. These two runs therefore demonstrate substantial
-grid sensitivity rather than grid-independent coastal accuracy. The saved
-example uses the finer result with this limitation retained.
+The recorded comparison uses identical physical settings and run duration:
+
+| Nonlinear update | dx (m) | Energy residual (% of initial) | Maximum run-up (m) | Maximum inundation (m) |
+| --- | --- | --- | --- | --- |
+| Original first order | 100 | 65.17 | 19.38 | 7800 |
+| Original first order | 50 | 51.98 | 26.44 | 10600 |
+| Original first order | 25 | 42.39 | 32.34 | 12950 |
+| MUSCL/RK2 | 50 | 30.55 | 42.19 | 16900 |
+| MUSCL/RK2 | 25 | 30.00 | 44.91 | 17975 |
+
+With MUSCL/RK2, halving spacing from 50 m to 25 m changes run-up by 6.44%
+and inundation by 6.36%, compared with about 22% for the original update.
+The final residual changes by 0.55 percentage points. This is reduced grid
+sensitivity for the reported quantities, not proof of grid independence or
+that the remaining roughly 30% residual is entirely physical bore dissipation.
+Both updated runs reach their reported run-up maxima near the end of the
+window, at 54.82 min and 54.97 min respectively. These records do not establish
+the maximum that might occur in a longer run. The input JSON retains 50 m spacing.
 
 **Playback and history interpretation.** The shoreline animation should show
 the shoreward pulse reaching the beach and wetting land to the right of the
 initial shoreline. The energy animation should show the disturbance moving
 from the offshore basin toward the shelf and coast. At the final time, the CSV
-still reports a wet front 10.6 km inland. The energy histories record decreasing
+still reports a wet front 16.9 km inland. The energy histories record decreasing
 in-domain energy and increasing unresolved/numerical residual over the complete
 run. Expand **Coastal gauge & energy accounting** to see those histories and
 the purple handover marker at 26.45 min. At that marker, the saved record has
@@ -656,12 +708,19 @@ of the later evolution.
 
 The saved evidence is included alongside the input:
 
-- [50 m app metrics and summary](examples/deep_basin_gentle_beach-text-50dx.md).
-- [50 m every-step result history](examples/deep_basin_gentle_beach-history-50dx.csv),
-  containing 14533 records including the initial state. `solver_phase` changes
+- [Current 50 m app metrics and summary](examples/deep_basin_gentle_beach-text-50dx-muscl.md).
+- [Current 50 m every-step result history](examples/deep_basin_gentle_beach-history-50dx-muscl.csv),
+  containing 14715 records including the initial state. `solver_phase` changes
   from 0 (CTCS) to 1 (nonlinear) at handover.
-- Earlier 100 m comparison: [app summary](examples/deep_basin_gentle_beach-text.md)
-  and [result history](examples/deep_basin_gentle_beach-history.csv).
+- Current 25 m comparison: [app summary](examples/deep_basin_gentle_beach-text-25dx-muscl.md)
+  and [result history](examples/deep_basin_gentle_beach-history-25dx-muscl.csv),
+  containing 29290 records including the initial state.
+- Original first-order 100 m comparison: [app summary](examples/deep_basin_gentle_beach-text-100dx.md)
+  and [result history](examples/deep_basin_gentle_beach-history-100dx.csv).
+- Original first-order 50 m comparison: [app summary](examples/deep_basin_gentle_beach-text-50dx.md)
+  and [result history](examples/deep_basin_gentle_beach-history-50dx.csv).
+- Original first-order 25 m comparison: [app summary](examples/deep_basin_gentle_beach-text-25dx.md)
+  and [result history](examples/deep_basin_gentle_beach-history-25dx.csv).
 
 These are results from Benjamin's local application run; no additional run
 was made when documenting them. The example complements the notebook's
@@ -701,7 +760,11 @@ linear long-wave speed is sqrt(9.81*100) = approximately 31.32 m/s. A 10 km
 travel distance then takes approximately 319.3 s, or 5.32 min. Use a small,
 well-resolved disturbance and avoid boundary reflections when comparing.
 
-`verification.ipynb` contains these four checks:
+`verification.ipynb` contains these four checks. The saved outputs and tables
+below describe Benjamin's November 30 kernel-restarted run with MUSCL/RK2.
+The benchmark calculations and settings are unchanged; the nonlinear solver
+they import has been upgraded. Codex reviewed the saved evidence without
+executing the notebook.
 
 1. **CTCS propagation:** a 0.1 m Gaussian over a flat 100 m depth, compared
    with the d'Alembert surface solution at 600 s. Five grids range from
@@ -728,35 +791,35 @@ Saved results from the executed Tests 1-3 include:
 | --- | --- |
 | CTCS at dx = 250 m | Relative L2 surface error 0.006703; maximum pointwise error 0.3387 mm for a 50 mm pulse |
 | CTCS grid/time refinement | Fitted order 2.00 when dx and dt shrink together; fixed-grid differences from the small-dt reference have fitted order 2.09 |
-| Ritter at dx = 12.5 m | Relative L1 error 0.008671 for depth and 0.03493 for discharge |
-| Ritter grid refinement | Fitted depth/discharge orders 0.70 and 0.65 over the tested grids |
-| Ritter thin front at dx = 6.25 m | The 0.01 m threshold front lags the exact matched-threshold position by about 443 m; the 0.5 m threshold error is about -2 m |
-| Still water after one hour | Maximum depth departure 4.55e-13 m; maximum discharge magnitude 5.29e-10 m²/s |
+| Ritter at dx = 12.5 m | Relative L1 error 0.001169 for depth and 0.005021 for discharge; maximum depth error 0.057 m |
+| Ritter grid refinement | Fitted depth/discharge orders 0.99 and 0.98 over the tested grids |
+| Ritter thin front at dx = 6.25 m | The 0.01 m threshold front lags the exact matched-threshold position by about 49 m; the 0.5 m threshold error is about -2 m |
+| Still water after one hour | 9029 steps; maximum depth departure 7.64e-12 m and maximum discharge magnitude 1.25e-9 m²/s |
 
 Test 4's saved maximum-run-up results use a reference of **8.8974 m**:
 
 | Solver | dx (m) | Maximum run-up (m) | Difference from reference (%) |
 | --- | --- | --- | --- |
-| Nonlinear | 10 | 7.3048 | -17.90 |
-| Nonlinear | 5 | 8.1864 | -7.99 |
-| Nonlinear | 2.5 | 8.8791 | -0.21 |
+| Nonlinear | 10 | 8.3123 | -6.58 |
+| Nonlinear | 5 | 8.9421 | +0.50 |
+| Nonlinear | 2.5 | 9.1310 | +2.63 |
 | Nonlinear | 1.25 | 9.1625 | +2.98 |
 | Staged CTCS + nonlinear | 1.25 | 9.0365 | +1.56 |
 
-Successive nonlinear grid refinements raise the maximum by 0.8816, 0.6927,
-and 0.2834 m. The final change, from 2.5 m to 1.25 m, is about 3.2% of the
+Successive nonlinear grid refinements raise the maximum by 0.6297, 0.1889,
+and 0.0315 m. The final change, from 2.5 m to 1.25 m, is about 0.34% of the
 2.5 m result. The decreasing increments suggest less sensitivity to spacing,
 but do not establish a grid-independent answer or a convergence order.
 
-Agreement with the reference is not monotonic: the 2.5 m result is 0.21%
-below it, while the finest nonlinear result is 2.98% above it. The earlier
-close match may include cancellation between numerical and reference effects;
-it does not establish 0.21% numerical accuracy. The reference is approximate,
+Agreement with the reference is not monotonic: the 5 m result is 0.50%
+above it, while the finest nonlinear result is 2.98% above it. The closer
+5 m match may include cancellation between numerical and reference effects;
+it does not establish 0.50% numerical accuracy. The reference is approximate,
 and this experiment does not isolate the cause of the remaining difference.
 The finest-grid bed-elevation increment is 0.0630 m, a reporting scale rather
 than a bound on the total run-up error. All four grids are retained.
 
-The finest staged run takes **2549 CTCS steps and 11783 nonlinear steps**,
+The finest staged run takes **2549 CTCS steps and 12736 nonlinear steps**,
 switching at **45.78 s** when the signal reaches the coastal guard cells.
 Its maximum is 0.1259 m (about 1.37%) below nonlinear-only, approximately two
 bed-elevation increments at this grid. Reported inundation is 180.00 m versus
@@ -767,7 +830,15 @@ identical spatial offsets. Both finest-grid runs exceed the reference maximum;
 the staged result is closer to it in this comparison, which alone does not
 prove that the staged method is more accurate. This is evidence that both
 stages ran and records their effect on this output; it is not an exact
-handover-accuracy test.
+handover-accuracy test. The finest nonlinear peak occurs at 175.57 s;
+shoreline snapshots use the stored frame nearest each run's own peak time.
+
+In the nonsmooth Ritter problem, limiting and the dry front give measured
+refinement rates near one; this is not a measurement of formal accuracy for
+smooth wet flow. Reducing the CFL limit from 0.45 to 0.075 at fixed dx = 25 m
+reduces relative L1 depth error from 0.002325 to 0.002120 and discharge error
+from 0.009943 to 0.008910. The corresponding step count rises from 355 to 2096.
+This fixed-grid comparison does not isolate a temporal convergence order.
 
 The small-step reference retains finite temporal error. Its difference from
 another numerical run estimates time-discretization differences on the same
@@ -811,9 +882,10 @@ as an infinite shoreline amplitude or used in place of wetting/drying.
 The shallow-water approximation assumes hydrostatic pressure, long wavelengths
 relative to water depth, and depth-averaged horizontal flow. Sharp ridges,
 short source widths, large slopes, large nonlinear disturbances, open-boundary
-reflections, and coarse nearshore cells can all affect accuracy. First-order
-numerical smoothing in the nonlinear stage is deliberately visible rather than hidden; use the
-notebook to quantify refinement behavior. Halving dt alone does not remove
+reflections, and coarse nearshore cells can all affect accuracy. Limited
+reconstruction reduces smoothing in smooth wet regions but reverts to constant
+states beside dry cells. Use the notebook to quantify refinement behavior;
+the measured order depends on the tested solution and norm. Halving dt alone does not remove
 spatial smoothing. Coastal run-up needs its own refinement study and should
 not be assumed accurate merely because a flat-bottom test looks reasonable.
 The staged approximation also depends on the handover duration and heuristic
@@ -827,6 +899,40 @@ motion, overturning breakers, real earthquake generation, frequency dispersion,
 regional bathymetry, buildings, erosion, or alongshore geometry. It estimates
 what this stated model predicts, not a calibrated real-coast forecast.
 
+## Comparing the nonlinear update
+
+`energy_check.py` is optional. Neither the app nor the verification notebook
+imports it; it is a separate diagnostic for smooth-wave energy behavior.
+
+From a Bash terminal in `tsunami_lab`, activate `tsunami-lab` and run
+`python energy_check.py`. This small nonlinear-only study uses a 0.1 m Gaussian
+over a flat 100 m bed, with reflecting boundaries, no friction, and a source
+far from the walls. It prints energy residuals and volume-balance errors for
+250, 125, and 62.5 m grids without saving files. Compare residual magnitudes
+across grids; this smooth case is intended to expose numerical energy drift
+without a shoreline or breaking-wave interpretation. It has no preset pass
+threshold. Benjamin ran it and reported the following terminal output:
+
+| dx (m) | Steps | Energy residual (% of initial) | Boundary export (J) | Volume-balance residual (m³) |
+| --- | --- | --- | --- | --- |
+| 250 | 183 | 0.43288092 | 0 | 0 |
+| 125 | 363 | 0.05339065 | 0 | -1.90735e-6 |
+| 62.5 | 723 | 0.00635314 | 0 | -1.90735e-6 |
+
+The residual magnitude falls by about a factor of eight per refinement and
+volume errors are at roundoff scale for this case. Energy is an integrated
+diagnostic; this trend does not establish third-order solution accuracy or
+separate physical and numerical losses in a coastal bore.
+
+To repeat the coastal comparison, restart Panel, load
+`examples/deep_basin_gentle_beach.json`, and run it at 50 m and 25 m with all
+other inputs unchanged. The saved `muscl` summaries and histories record those
+updated runs, while the original files retain the first-order baselines.
+Compare quantities at the same grid and duration. For notebook verification
+after any future solver change, restart the kernel before running all four
+tests so `import simulation` does not reuse an older module. A smaller coastal
+residual alone does not verify the solver.
+
 ## Files and references
 
 - `simulation.py`: parameters, sources, interpolation, boundaries, explicit
@@ -835,7 +941,9 @@ what this stated model predicts, not a calibrated real-coast forecast.
 - `app.py`: Panel/Bokeh editor, controls, calculation thread, playback, and files.
 - `verification.ipynb`: four executed checks with saved outputs and interpretations:
   CTCS propagation, Ritter dam break, still-water balance, and plane-beach
-  run-up with a staged-solver comparison.
+  run-up with a staged-solver comparison; saved outputs use MUSCL/RK2.
+- `energy_check.py`: a manually run smooth-wave energy refinement comparison
+  using the nonlinear app solver.
 - `environment.yml`: dedicated Conda environment with Python and dependencies.
 - `requirements.txt`: application and notebook package version bounds.
 - `AI_USE.md`: development attribution and verification status.
@@ -856,6 +964,9 @@ References:
   Scheme with Hydrostatic Reconstruction for Shallow Water Flows*, SIAM J. Sci.
   Comput., 25(6), 2050-2065, 2004.
   [Author preprint](https://www.math.ntnu.no/conservation/2003/044.html).
+- [Delestre et al., FullSWOF numerical-method description, Section 4](https://www.idpoisson.fr/lucas/wp-content/uploads/sites/33/2018/12/DeDaJaLuLaCo14.pdf):
+  limited linear reconstruction, depth-weighted velocities, hydrostatic source
+  corrections, and Heun time stepping. FullSWOF is not a project dependency.
 - Ritter, A., *Die Fortpflanzung der Wasserwellen*, 1892: analytical dry-bed
   dam-break rarefaction used in the notebook.
 - [Synolakis, 1987, The runup of solitary waves](https://doi.org/10.1017/S002211208700329X):
