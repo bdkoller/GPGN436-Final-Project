@@ -27,7 +27,7 @@ formatting, model-default reference, CFL/error explanations, limitations, plot
 labels, and dry-land mask. The benchmark inputs and notebook calculations
 are unchanged; the nonlinear solver imported by the notebook was subsequently
 upgraded as described below.
-Codex did not generate or execute the notebook, application, tests, browser checks, or
+Codex did not execute the notebook, application, tests, browser checks, or
 installation checks.
 
 The analytical tests provide evidence for the individual solver paths under
@@ -99,6 +99,23 @@ existing staged default and nonlinear method remain available. No notebook
 cells or saved benchmark outputs were changed. Codex did not run simulations,
 tests, notebook cells, browser checks, or other validation for this addition;
 the saved verification evidence above predates this new selection and diagnostics.
+
+Codex then added Test 5 to `verification.ipynb`, matching the notebook's existing
+problem/setup, analytical comparison, refinement, and interpretation format.
+It directly selects CTCS-only, compares three grids against d'Alembert's surface
+and discharge, and checks the gauge current and transported volume against the
+exact Gaussian flow integral. It also includes manual app-reporting checks.
+Tests 1-4 and their saved outputs were retained. Benjamin subsequently ran the
+new cells and marked all five manual interface checks complete. The three
+grids reach 600 s with zero nonlinear steps and no saved errors. Their fitted
+surface-error slope is 1.95; the finest gauge surface/current errors are
+1.285%, and transported volume is 0.0768% high against the exact finite-window
+integral. Volume-error magnitudes are not monotonic over all three grids.
+Codex read these saved outputs and updated the notebook's markdown, README,
+and completion lists. No code cells, numerical settings, or saved outputs
+were changed by those interpretation edits. Codex did not run simulations,
+notebook cells, tests, or browser checks. The results support this small
+constant-depth case, not general coastal accuracy or CTCS-only energy conservation.
 
 The course notes, instructor's demo, numerical-method sources, bathymetry
 context, and source-scale studies are acknowledged in

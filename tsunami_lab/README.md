@@ -24,7 +24,7 @@ The original first-order coastal runs remain available as labeled comparisons.
 
 **Verification status:** Benjamin restarted the kernel and ran
 `verification.ipynb` against this project's `simulation.py` in the `tsunami-lab`
-environment on November 30, 2026. All four tests have saved
+environment on November 30, 2026. Tests 1-4 have saved
 outputs and interpretations: linear CTCS propagation, the nonlinear Ritter
 dry-bed problem, still-water balance, and nonbreaking plane-beach run-up.
 The run-up test exercises both solver stages and shows smaller changes between
@@ -35,8 +35,11 @@ deep-basin example at 50 m and 25 m. These results support the tested cases,
 not arbitrary coastline accuracy or a global second-order convergence claim.
 The deep-basin application results are documented
 under [Examples and expected behavior](#examples-and-expected-behavior).
-The saved runs predate the addition of the CTCS-only dropdown option and its
-new gauge diagnostics. This addition has not been run or verified by Codex.
+Benjamin also executed the new CTCS-only Test 5 and marked its five manual
+interface checks complete. It reports a combined grid/time slope of 1.95,
+finest gauge surface/current errors of 1.285%, and a transported-volume
+difference of +0.0768%. Its interpretation records these results and their
+limits. Codex reviewed saved outputs without running numerical or browser checks.
 
 ## Install and launch
 
@@ -102,14 +105,14 @@ notebook. Keep the notebook's working directory at `tsunami_lab`: its direct
 `import simulation` loads the neighboring `simulation.py` without path-selection
 conditionals. The setup cell prints the imported module's location.
 
-The notebook has four numbered tests and an overall summary. It imports the
+The notebook has five executed tests and an overall summary. It imports the
 same `simulation.simulate` used by the app; it does not implement a separate
 verification solver. Model defaults are defined by `Model` in `simulation.py`,
 and each test describes its overrides, bed, and initial condition.
 
 For a complete reproduction, restart the kernel, run the cells from top to
 bottom, inspect the figures and quantitative errors, and save with outputs.
-All four tests retain Benjamin's local results and completed interpretations.
+All five tests retain Benjamin's local results and completed interpretations.
 The final section summarizes what those results support and their limitations.
 No separate numerical solver or additional benchmark dependency is needed.
 
@@ -807,10 +810,10 @@ linear long-wave speed is sqrt(9.81*100) = approximately 31.32 m/s. A 10 km
 travel distance then takes approximately 319.3 s, or 5.32 min. Use a small,
 well-resolved disturbance and avoid boundary reflections when comparing.
 
-`verification.ipynb` contains these four checks. The saved outputs and tables
-below describe Benjamin's November 30 kernel-restarted run with MUSCL/RK2.
-The benchmark calculations and settings are unchanged; the nonlinear solver
-they import has been upgraded. Codex reviewed the saved evidence without
+`verification.ipynb` contains these five checks. The saved outputs and tables
+below describe Benjamin's November 30 local runs with MUSCL/RK2 and the
+subsequently added CTCS-only option. Tests 1-4 retain their benchmark settings;
+Test 5 adds a separate comparison. Codex reviewed the saved evidence without
 executing the notebook.
 
 1. **CTCS propagation:** a 0.1 m Gaussian over a flat 100 m depth, compared
@@ -831,6 +834,14 @@ executing the notebook.
    asymptotic law. The finest case repeats with the staged solver and reports
    actual stage counts, handover, and the change from nonlinear-only. Plots
    show run-up histories, reference differences, and shoreline snapshots.
+5. **CTCS-only propagation and gauge outputs:** a 0.1 m Gaussian over a flat
+   100 m depth, centered at 80 km in a 100 km domain, runs for 600 s at
+   dx = 62.5, 31.25, and 15.625 m. The same d'Alembert reference checks the
+   surface and current, and an exact Gaussian time integral checks shoreward
+   water transport at the actual gauge coordinate near 98.5 km. Step counts,
+   completion past an unused 60 s stage cap, gauge placement, and unavailable
+   run-up/inundation values are checked. Benjamin also marked all five manual
+   reporting checks complete in the notebook.
 
 Saved results from the executed Tests 1-3 include:
 
@@ -920,6 +931,33 @@ the reporting threshold, initial-condition approximation, cutoff, and numerical
 error. They support this one nonbreaking plane-beach case, without establishing
 accuracy for arbitrary coastal geometry or breaking waves.
 
+Test 5's saved CTCS-only results are:
+
+| dx (m) | Final surface relative L2 error | Gauge surface relative L2 error | Gauge current relative L2 error | Transport difference (%) |
+| --- | --- | --- | --- | --- |
+| 62.5 | 0.1992 | 0.1694 | 0.1676 | -0.2773 |
+| 31.25 | 0.05320 | 0.05050 | 0.05035 | +0.2877 |
+| 15.625 | 0.01336 | 0.01285 | 0.01285 | +0.0768 |
+
+The fitted surface-error slope is 1.95, supporting approximately second-order
+combined space/time refinement for this smooth constant-depth problem. All
+runs reach 600 s with zero nonlinear steps, no handover, and no linearity
+warning. The coarse surface error is about 20%, so adequate resolution still
+matters. The finest gauge is 1507.812 m from the right domain end, within
+half a cell of the 1.5 km target.
+
+At the finest grid, the crest is 0.049984 m against 0.050000 m, arriving
+0.1623 s after the analytical crest. Speed measured from crest travel is
+31.3123 m/s against 31.3209 m/s; peak current is 0.015646 m/s against
+0.015660 m/s. Threshold arrival is one 0.2245 s solver step earlier than
+the sampled analytical reference. Reported water transport is 27757.5504 m³
+against 27736.2487 m³, about 21.30 m³ or 0.0768% high. Transport-error
+magnitudes are not monotonic across all three grids, so no transport
+convergence order is claimed. This comparison covers only the 600 s window,
+not the full pulse or flooding. The manual checks document reporting behavior;
+the test does not establish variable-depth accuracy, CTCS-only energy
+conservation, or physical accuracy beyond the linearity guideline.
+
 Green's law (amplitude proportional to h0^(-1/4)) is a gradual-depth,
 small-amplitude approximation; it should not be extrapolated to zero depth
 as an infinite shoreline amplitude or used in place of wetting/drying.
@@ -978,7 +1016,7 @@ To repeat the coastal comparison, restart Panel, load
 other inputs unchanged. The saved `muscl` summaries and histories record those
 updated runs, while the original files retain the first-order baselines.
 Compare quantities at the same grid and duration. For notebook verification
-after any future solver change, restart the kernel before running all four
+after any future solver change, restart the kernel before running all five
 tests so `import simulation` does not reuse an older module. A smaller coastal
 residual alone does not verify the solver.
 
@@ -988,9 +1026,10 @@ residual alone does not verify the solver.
   CTCS and nonlinear updates, staged handover, energy accounting, and diagnostics;
   independent of Panel/Bokeh.
 - `app.py`: Panel/Bokeh editor, controls, calculation thread, playback, and files.
-- `verification.ipynb`: four executed checks with saved outputs and interpretations:
+- `verification.ipynb`: five executed checks with saved outputs and interpretations:
   CTCS propagation, Ritter dam break, still-water balance, and plane-beach
-  run-up with a staged-solver comparison; saved outputs use MUSCL/RK2.
+  run-up with a staged-solver comparison, and CTCS-only propagation with
+  analytical gauge/current/transport comparisons; nonlinear outputs use MUSCL/RK2.
 - `energy_check.py`: a manually run smooth-wave energy refinement comparison
   using the nonlinear app solver.
 - `environment.yml`: dedicated Conda environment with Python and dependencies.
